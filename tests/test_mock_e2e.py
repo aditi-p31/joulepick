@@ -3,6 +3,7 @@
 Generation, logging, serial EvalPlus scoring, energy, picks and every output file are the real code.
 """
 import csv
+import glob
 import io
 import json
 import os
@@ -24,6 +25,17 @@ def run(argv):
     with redirect_stdout(buf):
         rc = cli.main(argv)
     return rc, buf.getvalue()
+
+
+def busy_s(out, tag):
+    """Seconds the mock spent answering this file's tasks, as it reports them (total_duration_ns). On a slow
+    machine each answer takes longer than delay_s, and the simulated energy grows with it."""
+    sl = tag.replace(":", "_").replace("/", "_")
+    secs = 0.0
+    for p in glob.glob(os.path.join(out, "blocks", sl, "*.metrics.jsonl")):
+        with open(p) as f:
+            secs += sum(json.loads(line)["total_duration_ns"] / 1e9 for line in f if line.strip())
+    return secs
 
 
 class MockRun(unittest.TestCase):
@@ -58,10 +70,12 @@ class MockRun(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(r, name)))
 
     def test_energy_matches_simulated_power(self):
-        # marginal energy of a file is about busy watts x answer time per task, and never below zero
+        # marginal energy of a file is busy watts x the seconds the mock was busy, and never below zero
         for tag, m in MOCK_MODELS.items():
             s = self.res["summary"][tag]
-            want = m["busy_w"] * m["delay_s"] * s["n"]
+            secs = busy_s(self.out, tag)
+            self.assertGreaterEqual(secs, 0.99 * m["delay_s"] * s["n"])
+            want = m["busy_w"] * secs
             self.assertLess(abs(s["energy_j"] / want - 1), 0.10, (tag, s["energy_j"], want))
         e = {t: self.res["summary"][t]["energy_j"] for t in MOCK_MODELS}
         self.assertLess(e[SMALL], e[LARGE])
@@ -103,7 +117,9 @@ class MockCounterRun(unittest.TestCase):
             self.assertEqual(res["kind"], "counter")
             for tag, m in MOCK_MODELS.items():
                 s = res["summary"][tag]
-                want = m["busy_w"] * m["delay_s"] * s["n"]
+                secs = busy_s(out, tag)
+                self.assertGreaterEqual(secs, 0.99 * m["delay_s"] * s["n"])
+                want = m["busy_w"] * secs
                 self.assertLess(abs(s["energy_j"] / want - 1), 0.10, (tag, s["energy_j"], want))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)

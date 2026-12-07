@@ -1,11 +1,12 @@
 """Known answers for the energy rules, on synthetic logs."""
+import json
 import os
 import random
 import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
-from joulepick import energy as E  # noqa: E402
+from joulepick import analyze as A, energy as E, power as P  # noqa: E402
 
 
 class CountRule(unittest.TestCase):
@@ -82,6 +83,44 @@ class Counter(unittest.TestCase):
     def test_change_points_keep_first_sample_of_each_value(self):
         c = E.Counter([(0.0, 0.0), (0.05, 0.0), (0.1, 1.0), (0.15, 1.0), (0.2, 2.0)])
         self.assertEqual(c.t, [0.0, 0.1, 0.2])
+
+
+
+class CoverageBar(unittest.TestCase):
+    @staticmethod
+    def problems(n_samples, interval_s, window_s):
+        power = [(i * interval_s, 5.0) for i in range(n_samples)]
+        d = {"block": {"t_idle": [-6.0, -1.0]}, "mets": [{"task_id": "T", "ts": window_s, "wall_s": window_s}],
+             "power": power, "idle": [1.0], "idle_w": 1.0}
+        return A._problems(d, "power", interval_s)
+
+    def test_just_under_the_bar_is_refused_and_says_so_without_rounding_up(self):
+        got = self.problems(379, 0.25, 100.0)              # 379 x 0.25 s of a 100 s window: 94.75%
+        self.assertEqual(got, ["energy samples cover 94.7% of task time (needs 95%)"])
+
+    def test_at_the_bar_passes(self):
+        self.assertEqual(self.problems(380, 0.25, 100.0), [])  # exactly 95%
+
+    def test_a_window_too_short_for_50_samples_is_held_to_the_floor(self):
+        self.assertEqual(self.problems(12, 0.5, 10.0), [])     # 20 samples by request, 60% covered
+        self.assertEqual(self.problems(8, 0.5, 10.0), ["energy samples cover 40.0% of task time (needs 50%)"])
+
+
+class MockMeter(unittest.TestCase):
+    def test_a_late_wake_still_writes_every_tick_with_the_exact_energy(self):
+        busy = P.Busy()
+        busy.t, busy.j, busy.w = [0.0, 0.25, 0.55], [0.0, 0.0, 1.8], [0.0, 6.0, 0.0]   # 6 W from 0.25 to 0.55 s
+        self.assertAlmostEqual(busy.energy(1.0), 1.8)
+        self.assertAlmostEqual(busy.energy(0.4), 0.9)
+        rows = []
+        th = P._Ticks(lambda a, b: {"w": (busy.energy(b) - busy.energy(a)) / (b - a)}, os.devnull, 0.1)
+        th.t0 = 0.0
+        th.fh.write = lambda line: rows.append(line)
+        th._write_until(1.0)                                # one wake, 1 s late: all ten ticks, on the grid
+        th.fh.close()
+        got = [json.loads(r) for r in rows]
+        self.assertEqual([g["t"] for g in got], [round(0.1 * k, 4) for k in range(1, 11)])
+        self.assertAlmostEqual(sum(g["w"] * 0.1 for g in got), 1.8)
 
 
 if __name__ == "__main__":

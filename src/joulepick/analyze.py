@@ -186,7 +186,8 @@ def _problems(d, kind, interval_s=None):
         if not math.isfinite(cov):
             out.append("no task windows to measure")
         elif cov < need:
-            out.append(f"energy samples cover {100 * cov:.0f}% of task time (needs {100 * need:.0f}%)")
+            out.append(f"energy samples cover {math.floor(1000 * cov + 1e-9) / 10:.1f}% of task time "    # rounded down, so
+                       f"(needs {100 * need:.0f}%)")                                           # never "95% (needs 95%)"
         elif d["idle"] and task_s > 0:
             idx = [i for ii in E.assign(d["power"], mets)[0].values() for i in ii]
             busy = st.fmean(d["power"][i][1] for i in idx) if idx else 0.0

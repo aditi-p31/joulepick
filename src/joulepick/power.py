@@ -5,10 +5,13 @@
   nvml     NVIDIA. Reads each GPU board's total-energy counter (Volta or newer) through nvidia-ml-py
            and sums them: {"t": epoch s, "e_mj": counter, "p_mw": power, "temp_c": hottest GPU}.
            All GPUs are read, so a model Ollama places on any GPU is counted; the CPU is not.
-  mock     A simulated power reading for tests: {"t", "w"}, idle watts, plus busy watts while a mock
-           request is in flight.
+  mock     A simulated power meter for tests: {"t", "w"}, the average power over each interval (idle watts,
+           plus busy watts while a mock request is in flight), as macmon reports it.
   mockctr  A simulated energy counter for tests, in the NVML format.
+The two mock meters keep their own clock, as real meters do: one reading per tick, computed from the exact
+simulated energy, so a slow or busy machine running the tests cannot thin out or bias the mock log.
 """
+import bisect
 import json
 import os
 import platform
@@ -171,25 +174,73 @@ class NvmlSampler:
 
 
 class Busy:
-    """Shared in-flight counter the mock server raises while it answers a request."""
+    """Shared in-flight counter the mock server raises while it answers a request. It also keeps the exact
+    busy energy (busy watts x seconds, updated at each change), which the mock meters read."""
 
     def __init__(self):
         self.lock = threading.Lock()
         self.n = 0
         self.watts = 0.0
+        self.t, self.j, self.w = [time.time()], [0.0], [0.0]   # change times, joules before them, watts after
 
     def set(self, delta, watts=0.0):
         with self.lock:
+            now = time.time()
+            self.j.append(self.j[-1] + self.w[-1] * (now - self.t[-1]))
+            self.t.append(now)
             self.n += delta
             self.watts = watts if self.n > 0 else 0.0
+            self.w.append(self.watts)
 
     def power(self):
         with self.lock:
             return self.watts if self.n > 0 else 0.0
 
+    def energy(self, t):
+        """Busy joules from the start up to epoch time t."""
+        with self.lock:
+            i = bisect.bisect_right(self.t, t) - 1
+            return self.j[i] + self.w[i] * (t - self.t[i]) if i >= 0 else 0.0
+
+
+class _Ticks(threading.Thread):
+    """Mock meters only: one reading per tick of the meter's own clock (tick k ends at start + k x interval),
+    stamped with the tick's time and computed from the exact simulated energy, however late this thread
+    wakes. The real samplers do not use it."""
+
+    def __init__(self, read, path, interval_s):
+        super().__init__(daemon=True)
+        self.read, self.interval = read, interval_s
+        self.fh = open(path, "a")
+        self.stop_ev = threading.Event()
+        self.t0, self.n = time.time(), 0
+
+    def _write_until(self, now):
+        while self.t0 + (self.n + 1) * self.interval <= now:
+            a, b = self.t0 + self.n * self.interval, self.t0 + (self.n + 1) * self.interval
+            s = self.read(a, b)
+            s["t"] = round(b, 4)
+            self.fh.write(json.dumps(s) + "\n")
+            self.n += 1
+
+    def run(self):
+        while not self.stop_ev.wait(self.interval):
+            self._write_until(time.time())
+            self.fh.flush()
+        self._write_until(time.time())
+        self.fh.flush()
+
+    def stop(self):
+        self.stop_ev.set()
+        self.join(timeout=10)
+        self.fh.close()
+
+    def healthy(self):
+        return self.is_alive()
+
 
 class MockSampler:
-    """Simulated power samples: idle_w, plus the busy watts the mock server reports."""
+    """Simulated power samples: idle_w, plus the average busy watts the mock server reports over each tick."""
     kind = "power"
     name = "mock"
 
@@ -205,7 +256,9 @@ class MockSampler:
                 "scope": "simulated"}
 
     def start(self, path):
-        self.th = _Thread(lambda: {"w": self.idle_w + self.busy.power()}, path, self.interval_s)
+        def read(a, b):
+            return {"w": self.idle_w + (self.busy.energy(b) - self.busy.energy(a)) / (b - a)}
+        self.th = _Ticks(read, path, self.interval_s)
         self.th.start()
 
     def healthy(self):
@@ -218,19 +271,19 @@ class MockSampler:
 
 
 class MockCounterSampler(MockSampler):
-    """Simulated energy counter in the NVML format, integrating the same simulated power."""
+    """Simulated energy counter in the NVML format: the exact simulated energy at each tick."""
     kind = "counter"
     name = "mockctr"
 
     def start(self, path):
-        state = {"e": 5_000_000.0, "t": time.monotonic()}
+        t0 = time.time()
+        e0 = self.busy.energy(t0)
 
-        def read():
-            now = time.monotonic()
-            state["e"] += (self.idle_w + self.busy.power()) * (now - state["t"]) * 1000.0
-            state["t"] = now
-            return {"e_mj": int(state["e"]), "p_mw": int((self.idle_w + self.busy.power()) * 1000)}
-        self.th = _Thread(read, path, self.interval_s)
+        def read(a, b):
+            e = 5000.0 + self.idle_w * (b - t0) + self.busy.energy(b) - e0
+            w = self.idle_w + (self.busy.energy(b) - self.busy.energy(a)) / (b - a)
+            return {"e_mj": int(e * 1000), "p_mw": int(w * 1000)}
+        self.th = _Ticks(read, path, self.interval_s)
         self.th.start()
 
 

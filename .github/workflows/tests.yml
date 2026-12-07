@@ -7,6 +7,10 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-latest]
         python: ["3.9", "3.12"]
+        exclude:
+          # GitHub had no macOS machine for Python 3.9 in two runs; 3.9 is tested on Linux
+          - os: macos-latest
+            python: "3.9"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
