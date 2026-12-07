@@ -10,6 +10,14 @@ authors:
     orcid: "https://orcid.org/0009-0002-3162-4863"
 license: MIT
 repository-code: "https://github.com/aditi-p31/joulepick"
+doi: "10.5281/zenodo.24956805"
+identifiers:
+  - type: doi
+    value: "10.5281/zenodo.24956805"
+    description: "All versions of joulepick (resolves to the newest)"
+  - type: doi
+    value: "10.5281/zenodo.24956806"
+    description: "joulepick 0.1.0"
 keywords:
   - energy per solved task
   - local LLM

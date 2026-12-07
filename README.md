@@ -1,5 +1,7 @@
 # joulepick
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24956805.svg)](https://doi.org/10.5281/zenodo.24956805)
+
 joulepick measures how much energy a local code model spends for each coding task it solves, on your own machine. It then tells you which model file to download for each disk-size budget.
 
 It runs Ollama models on a Mac with Apple Silicon or on Linux with an NVIDIA GPU (experimental). Each answer is checked by running the EvalPlus tests. The idle power of the machine is taken out, so the energy counted is the energy the model adds.
@@ -221,6 +223,20 @@ If you use joulepick or its method, please cite the paper:
   doi    = {10.48550/arXiv.2611.17605}
 }
 ```
+
+To cite the software itself, for example the tool you measured with:
+
+```bibtex
+@software{patodiya2026joulepick,
+  author    = {Patodiya, Aditi},
+  title     = {joulepick: energy per solved coding task for local model files},
+  year      = {2026},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.24956805}
+}
+```
+
+This DOI covers all versions and resolves to the newest one. Each version also has its own DOI on Zenodo; version 0.1.0 is [10.5281/zenodo.24956806](https://doi.org/10.5281/zenodo.24956806).
 
 The paper's data: [Zenodo package](https://doi.org/10.5281/zenodo.24016482) (power logs and analysis script) and the [Hugging Face dataset](https://huggingface.co/datasets/aditiPatodiya/code-llm-gguf-energy-per-solve) (per-task results). `CITATION.cff` has the same information for GitHub's "Cite this repository" button.
 
