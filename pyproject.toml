@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "joulepick"
+dynamic = ["version"]
+description = "Measure energy per solved coding task for local model files and pick one per size budget"
+readme = "README.md"
+requires-python = ">=3.9"
+# MIT for the code; the bundled P1 per-task data in src/joulepick/data/ is CC BY 4.0 (see its NOTICE.md)
+license = "MIT AND CC-BY-4.0"
+license-files = ["LICENSE", "src/joulepick/data/NOTICE.md"]
+authors = [{name = "Aditi Patodiya"}]
+keywords = ["energy", "llm", "ollama", "gguf", "quantization", "evalplus", "green-software", "code-generation"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Testing",
+]
+# EvalPlus is pinned: P1 scored with 0.3.1, and joulepick's results are comparable with P1 only under it.
+dependencies = ["evalplus==0.3.1"]
+
+[project.optional-dependencies]
+nvidia = ["nvidia-ml-py>=12"]
+
+[project.scripts]
+joulepick = "joulepick.cli:main"
+
+[project.urls]
+Repository = "https://github.com/aditi-p31/joulepick"
+Paper = "https://arxiv.org/abs/2611.17605"
+Data = "https://doi.org/10.5281/zenodo.24016482"
+
+[tool.setuptools.dynamic]
+version = {attr = "joulepick.__version__"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+joulepick = ["data/*.csv", "data/*.json", "data/*.md"]

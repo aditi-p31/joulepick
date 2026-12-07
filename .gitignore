@@ -1,0 +1,28 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.venv/
+joulepick-run/
+mock-run/
+mac-check/
+mac-check-full/
+*.lock
+.lock
+# editor and system files
+.DS_Store
+.claude/
+.idea/
+.vscode/
+.pytest_cache/
+.env
+*.swp
+# local working folders, not part of the public repository
+provenance/
+precursor/
+review/
+ipw_pr_draft/
+release_prep/
+PUBLISHING_CHECKLIST.md
+HANDOVER_*.md

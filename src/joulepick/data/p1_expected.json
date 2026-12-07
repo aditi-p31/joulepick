@@ -1,0 +1,15 @@
+{
+ "source": "the numbers the paper reports (arXiv:2611.17605), with the LaTeX macro behind each entry; 24 Qwen2.5-Coder GGUF files, 542 EvalPlus tasks, MacBook Air M2, rails energy, count rule, pooled idle",
+ "budgets_gb": [0.5, 1, 2, 4, 8],
+ "picks": {
+  "0.5": {"pick": "0.5b_q5_K_M", "runner_up": "0.5b_q4_K_M", "p_raw": "0.810", "macros": "BudgetHalfPick RunnerUpHalf PickPHalf"},
+  "1": {"pick": "1.5b_q4_K_M", "runner_up": "1.5b_q3_K_M", "p_raw": "0.203", "macros": "BudgetOnePick RunnerUpOne PickPOne"},
+  "2": {"pick": "3b_q4_K_M", "runner_up": "1.5b_q4_K_M", "p_raw": "<0.001", "macros": "BudgetTwoPick RunnerUpTwo PickPTwo"},
+  "4": {"pick": "7b_q3_K_M", "runner_up": "3b_q5_K_M", "p_raw": "0.024", "macros": "BudgetFourPick RunnerUpFour PickPFour"},
+  "8": {"pick": "7b_q6_K", "runner_up": "7b_q4_K_M", "p_raw": "0.248", "macros": "BudgetEightPick RunnerUpEight PickPEight"}
+ },
+ "jps": {"3b_q4_K_M": "69.4", "7b_q2_K": "141.2", "macros": "JpsThreeBQfour JpsSevenBQtwo"},
+ "solves": {"3b_q4_K_M": 366, "7b_q2_K": 363},
+ "ratio_7b_q2_over_3b_q4": "2.03",
+ "ratio_macro": "HeadJpsRatio"
+}

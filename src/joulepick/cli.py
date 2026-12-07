@@ -1,0 +1,190 @@
+"""joulepick command line."""
+import argparse
+import os
+import platform
+import sys
+
+from . import __version__
+
+
+def budgets(s):
+    try:
+        return tuple(float(x) for x in s.split(",") if x.strip())
+    except ValueError:
+        raise argparse.ArgumentTypeError("budgets are GB numbers separated by commas, e.g. 0.5,1,2,4,8")
+
+
+def datasets(s):
+    out = tuple(x.strip() for x in s.split(",") if x.strip())
+    bad = [x for x in out if x not in ("humaneval", "mbpp")]
+    if bad or not out:
+        raise argparse.ArgumentTypeError("datasets: humaneval, mbpp or humaneval,mbpp")
+    return out
+
+
+def cmd_run(a):
+    from .runner import run
+    run(a)
+    return 0
+
+
+def cmd_report(a):
+    from .report import write_all
+    write_all(a.run_dir, reference=a.reference, budgets=a.budgets, rule=a.rule, idle_mode=a.idle)
+    return 0
+
+
+def cmd_list(a):
+    from .ollama import Ollama, OllamaError
+    from .select import listed_gb
+    try:
+        tags = Ollama(a.host).tags()
+    except OllamaError as e:
+        print(f"Ollama is not reachable: {e}")
+        return 1
+    for name, t in sorted(tags.items(), key=lambda kv: kv[1]["size"]):
+        print(f"{listed_gb(t['size']):>7.3g} GB  {name}")
+    return 0
+
+
+def cmd_doctor(a):
+    from . import power as P
+    from . import scoring, tasks as T
+    ok = True
+    print(f"joulepick {__version__} on {platform.platform()} ({platform.machine()}), Python {sys.version.split()[0]}")
+    try:
+        from .runner import live_probe
+        s = P.build(a.energy, a.interval_ms, a.macmon)
+        s.check()
+        print(f"  ok   energy source: {s.describe()}")
+        print(f"  ok   energy source reads: {live_probe(s)}")
+    except (P.SamplerError, SystemExit) as e:
+        ok = False
+        print(f"  FAIL energy source: {e}")
+    except Exception as e:                     # noqa: BLE001  e.g. an NVML error from describe()
+        ok = False
+        print(f"  FAIL energy source: {type(e).__name__}: {e}")
+    try:
+        from .ollama import Ollama
+        c = Ollama(a.host)
+        print(f"  ok   Ollama {c.version()} at {c.host}, {len(c.tags())} models stored")
+    except Exception as e:                     # noqa: BLE001
+        ok = False
+        print(f"  FAIL Ollama: {e}")
+    try:
+        sc = scoring.Scorer()
+        print(f"  ok   EvalPlus {scoring.evalplus_version()} (P1 used {T.P1_EVALPLUS_VERSION}); "
+              f"EVALPLUS_MAX_MEMORY_BYTES={os.environ.get('EVALPLUS_MAX_MEMORY_BYTES')}")
+        tl = T.select({ds: sc.ids(ds) for ds in T.DATASETS}, "quick")
+        tl += [x for x in sorted(T.QUICK_SKIP) if x not in tl]   # also confirm the known-unpassable task fails
+        good, n, failed, known = sc.selftest(tl)
+        if failed:
+            ok = False
+            print(f"  FAIL self-test: {len(failed)} reference solutions scored wrongly, e.g. {failed[:3]}\n"
+                  f"{scoring.SELFTEST_HINT}")
+        else:
+            print(f"  ok   self-test: {good}/{n} reference solutions pass"
+                  + (f" ({', '.join(known)} cannot pass under this EvalPlus, as in P1)" if known else ""))
+    except Exception as e:                     # noqa: BLE001
+        ok = False
+        print(f"  FAIL EvalPlus: {e}")
+    print("ready" if ok else "not ready")
+    return 0 if ok else 1
+
+
+def cmd_p1check(a):
+    from .p1check import main
+    return main(a.logs)
+
+
+def parser():
+    p = argparse.ArgumentParser(
+        prog="joulepick",
+        description="Measure energy per solved coding task for local model files and pick one per size budget.")
+    p.add_argument("--version", action="version", version=f"joulepick {__version__}")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    r = sub.add_parser("run", help="measure model files (Ollama tags) on this machine")
+    r.add_argument("models", nargs="*", help="Ollama tags, e.g. qwen2.5-coder:1.5b qwen2.5-coder:3b")
+    r.add_argument("--suite", choices=["quick", "full"], default="quick",
+                   help="quick: 50 tasks (20 HumanEval+, 30 MBPP+) for screening; full: all 542, as in P1 "
+                        "(default quick)")
+    r.add_argument("--repeats", type=int, default=1,
+                   help="measure every file N times; pass 2 runs the files in reverse order (default 1; "
+                        "2 is recommended for --suite full)")
+    r.add_argument("--datasets", type=datasets, default=("humaneval", "mbpp"))
+    r.add_argument("--out", default="joulepick-run", help="run folder (resumable; default ./joulepick-run)")
+    r.add_argument("--reference", help="file to compare the others against (default: the first model)")
+    r.add_argument("--budgets", type=budgets, default=(0.5, 1, 2, 4, 8), help="listed-size budgets in GB")
+    r.add_argument("--energy", choices=["auto", "macmon", "nvml"], default="auto")
+    r.add_argument("--macmon", help="path to the macmon binary")
+    r.add_argument("--interval-ms", type=int, help="sampling interval (default 200 for macmon, 100 for NVML)")
+    r.add_argument("--idle-s", type=float, default=30.0, help="idle window before each file (default 30 s)")
+    r.add_argument("--cooldown-s", type=float, default=30.0, help="pause before each file's idle window")
+    r.add_argument("--idle", choices=["pooled", "block"], default="pooled",
+                   help="pooled: one idle baseline for the run, as in P1; block: each file's own")
+    r.add_argument("--rule", choices=["dt", "count"], default="dt",
+                   help="dt: each sample weighs its real gap (default); count: P1's rule, each sample weighs the nominal interval")
+    r.add_argument("--host", help="Ollama address (default $OLLAMA_HOST or 127.0.0.1:11434)")
+    r.add_argument("--pull", action="store_true", help="download missing models (off by default)")
+    r.add_argument("--allow-battery", action="store_true", help="measure on a Mac running on battery")
+    r.add_argument("--limit", type=int, default=0, help="only the first N tasks of each benchmark (a test run, "
+                                                        "not a result)")
+    r.add_argument("--max-tokens", type=int, default=768)
+    r.add_argument("--num-ctx", type=int, default=2048)
+    r.add_argument("--seed", type=int, default=42)
+    r.add_argument("--mock", nargs="?", const="power", choices=["power", "counter"],
+                   help="no model and no power meter: a stand-in server and simulated energy, to try the pipeline")
+    r.set_defaults(fn=cmd_run)
+
+    rp = sub.add_parser("report", help="recompute the results of a run folder")
+    rp.add_argument("run_dir")
+    rp.add_argument("--reference")
+    rp.add_argument("--budgets", type=budgets, default=(0.5, 1, 2, 4, 8))
+    rp.add_argument("--rule", choices=["dt", "count"], help="default: what the run used")
+    rp.add_argument("--idle", choices=["pooled", "block"], help="default: what the run used")
+    rp.set_defaults(fn=cmd_report)
+
+    ls = sub.add_parser("list", help="list local Ollama models with the size `ollama list` shows")
+    ls.add_argument("--host")
+    ls.set_defaults(fn=cmd_list)
+
+    d = sub.add_parser("doctor", help="check the energy source, Ollama and the EvalPlus scorer")
+    d.add_argument("--host")
+    d.add_argument("--energy", choices=["auto", "macmon", "nvml"], default="auto")
+    d.add_argument("--macmon", help="path to the macmon binary")
+    d.add_argument("--interval-ms", type=int)
+    d.set_defaults(fn=cmd_doctor)
+
+    pc = sub.add_parser("p1-check", help="confirm joulepick reproduces the published results of the paper (P1, arXiv:2611.17605)")
+    pc.add_argument("--logs", help="the Zenodo package's results/ folder, to recompute energy from raw logs")
+    pc.set_defaults(fn=cmd_p1check)
+    return p
+
+
+def main(argv=None):
+    a = parser().parse_args(argv)
+    if getattr(a, "mock", None) and not a.models:
+        a.models = []
+    if a.cmd == "run":
+        if a.repeats < 1:
+            raise SystemExit("--repeats must be 1 or more")
+        if a.interval_ms is not None and a.interval_ms <= 0:
+            raise SystemExit("--interval-ms must be above 0")
+        if a.cooldown_s < 0:
+            raise SystemExit("--cooldown-s cannot be negative")
+        if not a.mock and a.idle_s < 5:
+            raise SystemExit("--idle-s must be at least 5 seconds: the idle baseline needs enough samples")
+        if a.mock:
+            a.cooldown_s = min(a.cooldown_s, 0.5) if a.cooldown_s == 30.0 else a.cooldown_s
+            a.idle_s = min(a.idle_s, 1.0) if a.idle_s == 30.0 else a.idle_s
+            a.retry_wait_s = 0.2
+    try:
+        return a.fn(a)
+    except KeyboardInterrupt:
+        print("\nstopped. Run the same command again to continue; finished files are kept.", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

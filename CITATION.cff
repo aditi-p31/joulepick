@@ -1,0 +1,48 @@
+cff-version: 1.2.0
+message: "If you use joulepick or its method, please cite the paper below. For the measurements behind it, also cite the data package."
+title: "joulepick: energy per solved coding task for local model files"
+version: "0.1.0"
+date-released: "2026-12-07"
+type: software
+authors:
+  - family-names: Patodiya
+    given-names: Aditi
+    orcid: "https://orcid.org/0009-0002-3162-4863"
+license: MIT
+repository-code: "https://github.com/aditi-p31/joulepick"
+keywords:
+  - energy per solved task
+  - local LLM
+  - quantization
+  - GGUF
+  - Ollama
+  - EvalPlus
+preferred-citation:
+  type: article
+  title: "Choosing Quantized Code LLMs by File Size and Energy per Solved Task"
+  authors:
+    - family-names: Patodiya
+      given-names: Aditi
+      orcid: "https://orcid.org/0009-0002-3162-4863"
+  year: 2026
+  status: preprint
+  journal: "arXiv preprint"
+  doi: "10.48550/arXiv.2611.17605"
+  url: "https://arxiv.org/abs/2611.17605"
+references:
+  - type: data
+    title: "Reproducibility package for: Choosing Quantized Code LLMs by File Size and Energy per Solved Task"
+    authors:
+      - family-names: Patodiya
+        given-names: Aditi
+        orcid: "https://orcid.org/0009-0002-3162-4863"
+    year: 2026
+    doi: "10.5281/zenodo.24016482"
+  - type: data
+    title: "code-llm-gguf-energy-per-solve"
+    authors:
+      - family-names: Patodiya
+        given-names: Aditi
+    year: 2026
+    url: "https://huggingface.co/datasets/aditiPatodiya/code-llm-gguf-energy-per-solve"
+    license: CC-BY-4.0

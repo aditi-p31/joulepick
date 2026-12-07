@@ -1,0 +1,34 @@
+{
+  "title": "joulepick: energy per solved coding task for local model files",
+  "description": "<p>joulepick measures the energy a local code model spends for each coding task it solves, on the user's own machine (Apple Silicon through macmon, or Linux with an NVIDIA GPU through NVML), and picks a model file per listed-size budget. Answers are checked with EvalPlus HumanEval+ and MBPP+ tests and the machine's idle power is subtracted. It implements the method of A. Patodiya, \"Choosing Quantized Code LLMs by File Size and Energy per Solved Task\", arXiv:2611.17605.</p>",
+  "upload_type": "software",
+  "creators": [
+    {
+      "name": "Patodiya, Aditi",
+      "affiliation": "Independent researcher",
+      "orcid": "0009-0002-3162-4863"
+    }
+  ],
+  "license": "mit",
+  "keywords": [
+    "energy per solved task",
+    "local LLM",
+    "quantization",
+    "GGUF",
+    "Ollama",
+    "EvalPlus",
+    "green software"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "10.48550/arXiv.2611.17605",
+      "relation": "isSupplementTo",
+      "resource_type": "publication-preprint"
+    },
+    {
+      "identifier": "10.5281/zenodo.24016482",
+      "relation": "references",
+      "resource_type": "dataset"
+    }
+  ]
+}
