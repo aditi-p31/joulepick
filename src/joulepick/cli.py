@@ -1,5 +1,6 @@
 """joulepick command line."""
 import argparse
+import json
 import os
 import platform
 import sys
@@ -29,9 +30,31 @@ def cmd_run(a):
 
 
 def cmd_report(a):
+    from .analyze import read_json
     from .report import write_all
+    if (read_json(os.path.join(a.run_dir, "session.json")) or {}).get("defer_scoring"):
+        print("This run defers scoring. Use repeat-report with --verdicts after repeat-score.", file=sys.stderr)
+        return 2
     write_all(a.run_dir, reference=a.reference, budgets=a.budgets, rule=a.rule, idle_mode=a.idle)
     return 0
+
+
+def cmd_repeats(a):
+    from . import repeats
+    try:
+        if a.cmd == "repeat-report":
+            result = repeats.report(a.run_dir, a.verdicts, a.budgets)
+            print(json.dumps(result, indent=2, allow_nan=False))
+        else:
+            repeats.score_worker(a.run_dir, a.out, a.execute_in_isolation)
+        return 0
+    except repeats.InvalidRun as exc:
+        print(f"{a.cmd}: {exc}", file=sys.stderr)
+    except FileExistsError:
+        print(f"{a.cmd}: choose a new output file", file=sys.stderr)
+    except (OSError, ValueError, TypeError, LookupError, ArithmeticError, AttributeError, RuntimeError, ImportError):
+        print(f"{a.cmd}: unreadable or malformed inputs, or failed scoring", file=sys.stderr)
+    return 2
 
 
 def cmd_list(a):
@@ -110,8 +133,10 @@ def parser():
                    help="quick: 50 tasks (20 HumanEval+, 30 MBPP+) for screening; full: all 542, as in P1 "
                         "(default quick)")
     r.add_argument("--repeats", type=int, default=1,
-                   help="measure every file N times; pass 2 runs the files in reverse order (default 1; "
+                   help="measure each file N times, scoring pass 1 by default. Pass 2 reverses order (default 1, "
                         "2 is recommended for --suite full)")
+    r.add_argument("--defer-scoring", action="store_true",
+                   help="measure only and leave generated answers for repeat-score (requires --repeats >= 2)")
     r.add_argument("--datasets", type=datasets, default=("humaneval", "mbpp"))
     r.add_argument("--out", default="joulepick-run", help="run folder (resumable; default ./joulepick-run)")
     r.add_argument("--reference", help="file to compare the others against (default: the first model)")
@@ -145,6 +170,19 @@ def parser():
     rp.add_argument("--idle", choices=["pooled", "block"], help="default: what the run used")
     rp.set_defaults(fn=cmd_report)
 
+    rr = sub.add_parser("repeat-report", help="compare complete passes from precomputed scores, offline")
+    rr.add_argument("run_dir")
+    rr.add_argument("--verdicts", required=True, help="score bundle from repeat-score")
+    rr.add_argument("--budgets", type=budgets, default=(0.5, 1, 2, 4, 8), help="listed-size budgets in GB")
+    rr.set_defaults(fn=cmd_repeats)
+
+    rs = sub.add_parser("repeat-score", help="execute generated code in an operator-isolated Linux worker")
+    rs.add_argument("run_dir")
+    rs.add_argument("--out", required=True, help="new JSON file outside the read-only run")
+    rs.add_argument("--execute-in-isolation", action="store_true",
+                    help="confirm this process is isolated and may execute untrusted answers")
+    rs.set_defaults(fn=cmd_repeats)
+
     ls = sub.add_parser("list", help="list local Ollama models with the size `ollama list` shows")
     ls.add_argument("--host")
     ls.set_defaults(fn=cmd_list)
@@ -167,6 +205,8 @@ def main(argv=None):
     if getattr(a, "mock", None) and not a.models:
         a.models = []
     if a.cmd == "run":
+        if a.defer_scoring and a.repeats < 2:
+            raise SystemExit("--defer-scoring requires --repeats 2 or more")
         if a.repeats < 1:
             raise SystemExit("--repeats must be 1 or more")
         if a.interval_ms is not None and a.interval_ms <= 0:

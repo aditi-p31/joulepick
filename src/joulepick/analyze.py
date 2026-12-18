@@ -586,7 +586,7 @@ def analyze(run_dir, reference=None, budgets=S.DEFAULT_BUDGETS_GB, rule=None, sc
             r["label"] = "not valid: see flags"
             r["energy_note"] = None
 
-    res = {"run_dir": run_dir, "session": session, "kind": kind, "rule": rule, "scope": scope,
+    res = {"scoring_mode": "legacy-first-pass", "run_dir": run_dir, "session": session, "kind": kind, "rule": rule, "scope": scope,
            "idle_mode": idle_mode, "idle_pooled_w": pooled, "files": files, "excluded": excluded,
            "summary": summary, "per_task": per_task, "dataset_rows": ds_rows, "reference": reference,
            "ratios": rat, "ratio_ci95": ci, "frontier": fr, "picks": pk, "notes": notes, "budgets": list(budgets),

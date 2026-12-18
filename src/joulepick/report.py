@@ -71,6 +71,9 @@ def text_report(res):
            f"Energy: {smp.get('source')} ({smp.get('scope')}), {idle_txt}, rule {res['rule']}",
            f"Tasks: {sset.get('suite')} suite, {sset.get('n_tasks')} tasks "
            f"({', '.join(sset.get('datasets', []))}); solved = EvalPlus base and plus tests pass"]
+    if many or (sess.get("repeats") or 1) > 1:
+        out.append("Historical calculation uses pass 1 verdicts with mean energy across usable passes. "
+                   "Use repeat-report for correctness across passes.")
     n_list = len(sess.get("models_order") or []) or len(files) + len(res["excluded"])
     if len(files) < n_list:
         out.append(f"{len(files)} of {n_list} files have usable results; the others are listed under Excluded.")

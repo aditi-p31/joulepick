@@ -11,22 +11,29 @@ reproduce every one of the 13,008 bundled per-task energies (count rule, 1 s sam
 import csv
 import glob
 import json
+import math
 import os
 
 from . import energy as E
 from . import select as S
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+P1_ROWS = 24 * 542
 
 
 def load_bundled():
     per_task = {}
     with open(os.path.join(DATA, "p1_per_task_energy.csv")) as f:
         for r in csv.DictReader(f):
-            per_task.setdefault(r["config"], {})[(r["dataset"], r["task_id"])] = {
-                "j": float(r["marginal_rail_j_count_rule"]), "solved": r["solved_serial"] == "1"}
-    sizes = json.load(open(os.path.join(DATA, "p1_listed_gb.json")))["listed_gb"]
-    expected = json.load(open(os.path.join(DATA, "p1_expected.json")))
+            tasks = per_task.setdefault(r["config"], {})
+            task = r["dataset"], r["task_id"]
+            if task in tasks:
+                raise ValueError("duplicate file-task in bundled P1 data")
+            tasks[task] = {"j": float(r["marginal_rail_j_count_rule"]), "solved": r["solved_serial"] == "1"}
+    with open(os.path.join(DATA, "p1_listed_gb.json")) as f:
+        sizes = json.load(f)["listed_gb"]
+    with open(os.path.join(DATA, "p1_expected.json")) as f:
+        expected = json.load(f)
     return per_task, sizes, expected
 
 
@@ -43,7 +50,7 @@ def level1(verbose=True):
         checks.append((name, want, got, want == got))
 
     n_rows = sum(len(v) for v in per_task.values())
-    check("per-task rows (24 files x 542 tasks)", 13008, n_rows)
+    check("per-task rows (24 files x 542 tasks)", P1_ROWS, n_rows)
     for r in S.picks(summ, sizes, exp["budgets_gb"]):
         e = exp["picks"][f"{r['budget_gb']:g}"]
         check(f"{r['budget_gb']:g} GB pick", e["pick"], r["pick"])
@@ -73,28 +80,56 @@ def level2(logs, verbose=True, tol=1e-5):
     idle_files = find("idle_baseline*.jsonl")
     if not idle_files:
         raise SystemExit(f"no idle_baseline*.jsonl under {logs}; point --logs at the Zenodo package's results/ folder")
-    idle = E.idle_median(E.macmon_power(s) for p in idle_files for s in E.read_jsonl(p))
+    expected = {(key, ds, tid) for key, tasks in per_task.items() for ds, tid in tasks}
+    samples = [E.macmon_power(s) for p in idle_files for s in E.read_jsonl(p)]
+    idle = E.idle_median(samples) if samples and all(map(math.isfinite, samples)) else None
+    if idle is None or not math.isfinite(idle):
+        if verbose:
+            print("  FAIL raw logs have no usable pooled idle baseline")
+        return False, {"n": 0, "max_abs_diff_j": None, "idle_w": None, "missing": sorted(expected)[:5]}
     metrics = find("*.metrics.jsonl")
     power_all = find("*.power*.jsonl")
-    worst, n, missing = 0.0, 0, []
+    verified, invalid = set(), set()
+    worst = 0.0
     for mp in metrics:
         run = os.path.basename(mp)[: -len(".metrics.jsonl")]
         key, ds = key_of(run), run.rsplit(".", 1)[1]
         if key not in per_task:
             continue
+        rows = E.read_jsonl(mp)
+        # Assignment folds repeated task IDs into one value, so check the
+        # original telemetry as well as the final energy map.
+        ids = set()
+        for row in rows:
+            tid = row["task_id"]
+            if tid in ids or not all(math.isfinite(row[k]) and row[k] > 0 for k in ("ts", "wall_s")):
+                invalid.add((key, ds, tid))
+            ids.add(tid)
         pp = sorted(p for p in power_all if os.path.basename(p).startswith(run + ".power"))
-        got = E.per_task_count(E.load_macmon(pp), E.read_jsonl(mp), idle, 1.0)
+        power = E.load_macmon(pp)
+        # max(0, NaN) would turn a bad power sample into a plausible 0 J.
+        if not power or not all(math.isfinite(t) and math.isfinite(w) for t, w in power):
+            invalid.update((key, ds, tid) for tid in ids)
+            continue
+        got = E.per_task_count(power, rows, idle, 1.0)
+        invalid.update((key, ds, tid) for tid in ids.symmetric_difference(got))
         for tid, j in got.items():
+            item = key, ds, tid
             ref = per_task[key].get((ds, tid))
-            if ref is None:
-                missing.append((key, ds, tid))
+            if item in verified or ref is None or not math.isfinite(j) or not math.isfinite(ref["j"]):
+                invalid.add(item)
                 continue
+            verified.add(item)
             worst = max(worst, abs(j - ref["j"]))
-            n += 1
-    ok = n == 13008 and worst < tol and not missing
+    verified -= invalid
+    missing = sorted((expected - verified) | invalid)
+    n = len(verified)
+    ok = n == P1_ROWS and not missing and math.isfinite(tol) and worst < tol
     if verbose:
-        print(f"  {'ok  ' if ok else 'FAIL'} raw logs -> per-task energy: {n} of 13008 file-tasks recomputed, "
+        print(f"  {'ok  ' if ok else 'FAIL'} raw logs -> per-task energy: {n} of {P1_ROWS} file-tasks recomputed, "
               f"max abs difference {worst:.2e} J, pooled idle {idle:.4f} W")
+        if missing:
+            print(f"  Missing, duplicate or invalid file-tasks (first five): {missing[:5]}")
     return ok, {"n": n, "max_abs_diff_j": worst, "idle_w": idle, "missing": missing[:5]}
 
 

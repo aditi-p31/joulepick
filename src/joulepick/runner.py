@@ -229,6 +229,10 @@ def run_block(client, sampler, scorer, tag, task_list, bdir, info, args, pass_no
              "datasets": list(dict.fromkeys(ds for ds, _ in task_list)),
              "n_tasks": len(task_list), "size_bytes": info["files"][tag]["size_bytes"],
              "listed_gb": info["files"][tag]["listed_gb"], "digest": info["files"][tag]["digest"]}
+    if "settings" in info:
+        from .repeats import measurement_id
+        block["measurement_id"] = measurement_id(info)
+
     def ollama_stop(what, e):
         raise SystemExit(f"{tag}: Ollama failed to {what}: {e}\nIf the file is too large for this machine, leave it "
                          "out of the command; otherwise run the same command again. Finished files are kept.")
@@ -382,6 +386,9 @@ def run(args):
             raise SystemExit(f"--reference {args.reference} is not among the models")
         sp = os.path.join(args.out, "session.json")
         old = A.read_json(sp) if os.path.exists(sp) else None
+        defer = getattr(args, "defer_scoring", False)
+        if (old or {}).get("defer_scoring") and not defer:
+            raise SystemExit("this run defers generated code execution, resume with --defer-scoring")
         settings = {"suite": args.suite, "datasets": list(args.datasets), "limit": args.limit,
                     "max_tokens": args.max_tokens, "num_ctx": args.num_ctx, "seed": args.seed,
                     "idle_s": args.idle_s, "cooldown_s": args.cooldown_s, "n_tasks": len(task_list)}
@@ -406,6 +413,8 @@ def run(args):
                        analysis={"rule": args.rule, "idle": args.idle},
                        started_at=(old or {}).get("started_at") or time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                        warnings=warnings)
+        if defer:
+            session["defer_scoring"] = True
         write_json(sp, session)
         if not args.mock:
             awake = keep_awake()
@@ -429,11 +438,16 @@ def run(args):
                 check_power_source(args)
                 log(f"{where} {tag} ({info['files'][tag]['listed_gb']:.3g} GB listed)")
                 try:
-                    run_block(client, sampler, scorer, tag, task_list, bdir, info, args, pass_no)
+                    run_block(client, sampler, scorer, tag, task_list, bdir, session, args, pass_no)
                 except SystemExit as e:           # finished files are still scored and reported below
                     stop = e
                     break
-        log("scoring answers with EvalPlus (serial, base and plus tests) ...")
+        if defer:
+            if stop:
+                raise stop
+            log("Measurements complete. Run repeat-score in isolation, then repeat-report offline.")
+            return
+        log("scoring pass 1 answers with EvalPlus (serial, base and plus tests) ...")
         for tag in models:
             bd = block_dir(args.out, tag, 1)
             if not (A.read_json(os.path.join(bd, "block.json")) or {}).get("complete"):

@@ -6,6 +6,7 @@ dist/
 .venv/
 joulepick-run/
 mock-run/
+repeat-demo/
 mac-check/
 mac-check-full/
 *.lock

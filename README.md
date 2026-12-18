@@ -4,9 +4,15 @@
 
 joulepick measures how much energy a local code model spends for each coding task it solves, on your own machine. It then tells you which model file to download for each disk-size budget.
 
-It runs Ollama models on a Mac with Apple Silicon or on Linux with an NVIDIA GPU (experimental). Each answer is checked by running the EvalPlus tests. The idle power of the machine is taken out, so the energy counted is the energy the model adds.
+It runs Ollama models on a Mac with Apple Silicon or on Linux with an NVIDIA GPU (experimental). The default workflow checks first-pass answers by running EvalPlus tests. The idle power of the machine is taken out, so the energy counted is the energy the model adds.
 
 The method comes from the paper "Choosing Quantized Code LLMs by File Size and Energy per Solved Task" (Patodiya, [arXiv:2611.17605](https://arxiv.org/abs/2611.17605)), which joulepick's messages call P1.
+
+## Try the repeat comparison offline
+
+Run `python3 examples/repeat_demo.py` from this checkout with Python 3.9+. Two synthetic files swap places on a second pass. See which tasks changed, total joules per successful attempt, and why the tool withholds a recommendation. This example uses only the standard library and precomputed outcomes.
+
+The [repeat guide](docs/repeats.md) covers `repeat-report`, using existing runs and measuring with `--defer-scoring` to keep generated code execution off the measurement machine.
 
 ## Why count energy per solved task
 
@@ -139,7 +145,7 @@ Notes:
 2. **Idle baseline.** Before each file, joulepick unloads all models, waits, and records the machine's power at rest. By default the median over all these idle windows is the baseline, as in the paper. The report also says whether any pick would change with each file's own idle baseline.
 3. **Warm load.** The model is then loaded with the same context length the tasks use, outside the timed windows. Load time and energy are listed separately and not counted in energy per solved task. The paper's published numbers include two cold loads per file, spread over 542 tasks; on a 50-task run that cost would weigh on large files.
 4. **Energy per task.** Power is sampled during each task. On a Mac it reads the CPU, GPU and memory power rails through macmon, every 200 ms. On NVIDIA it reads the energy counter of every GPU board every 100 ms. The idle baseline is subtracted.
-5. **Correctness.** After all files have run, each answer is cleaned with EvalPlus's sanitizer and run against the base and plus tests, one task at a time. A task counts as solved only if both test sets pass.
+5. **Correctness.** By default, after all files have run, each first-pass answer is cleaned with EvalPlus's sanitizer and run against the base and plus tests, one task at a time. A task counts as solved only if both test sets pass.
 6. **Choice.** Picks, tests and the frontier follow the paper's rules.
 
 joulepick checks its own measurements. Before measuring, it reads the energy source for a few seconds and stops if the samples are missing, read zero, or come in a format it cannot read. A file whose energy log is empty, reads zero, or does not cover its tasks is left out of the picks and the report says why; so is a file named in the command that has not finished yet. On NVIDIA, a model that does not fully fit in GPU memory stops the run right after it loads, because the board counter cannot see the part that runs on the CPU. A pick or runner-up with a problem that may bias its numbers (a model reload inside a task, a retried request, a gap in the power log, an answer that could not be scored) gets the label "not valid: see flags". So does a budget where a file that fits was left out, since that file might have been the pick.
@@ -152,7 +158,7 @@ Before any measurement, joulepick scores the reference solutions of the selected
 - Close other apps and keep the machine idle during the run.
 - Compare files measured on the same machine in the same run, as ratios.
 - Use the quick suite to look around, and the full suite before you trust a pick. On 50 tasks most leads come out "unresolved" unless one file is clearly stronger, as in the example above: a lead can only be significant when the pick solves at least 6 tasks the runner-up does not, with none the other way.
-- For the full suite, add `--repeats 2`. The second pass runs the files in reverse order, which balances heat and order effects, and the report shows how much energy per solved task moved between passes.
+- For the full suite, add `--repeats 2`. The second pass runs the files in reverse order, which balances heat and order effects, and the historical report uses first-pass solves with mean energy. Use [the repeat workflow](docs/repeats.md) to check whether correctness changed across passes.
 
 ## What the paper found
 
