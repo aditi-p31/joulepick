@@ -179,7 +179,8 @@ class RepeatTests(unittest.TestCase):
                                           "cpu_power": 1, "gpu_power": int(t > start), "ram_power": 0}
                                          for t in range(start, start + 166)])
             lines(path / f"{tag}.humaneval.metrics.jsonl",
-                  [{"dataset": ds, "task_id": tid, "ts": start + 2 + i, "wall_s": 1, "load_duration_ns": 0}
+                  [{"dataset": ds, "task_id": tid, "ts": start + 2 + i, "wall_s": 1, "load_duration_ns": 0,
+                    "model": tag, "done": True, "done_reason": "stop", "role": "assistant"}
                    for i, (ds, tid) in enumerate(tasks)])
             lines(path / f"{tag}.humaneval.samples.jsonl",
                   [{"task_id": tid, "solution": "inert"} for ds, tid in tasks])
@@ -193,6 +194,51 @@ class RepeatTests(unittest.TestCase):
         code, out, err = self.cli("repeat-check", self.root)
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out)["attempts"], 656)
+
+    def test_chat_rejects_unsuccessful_or_misattributed_replies_before_saving(self):
+        client = runner.Ollama()
+        message = {"role": "assistant", "content": "inert"}
+        base = {"done": True, "model": "a", "done_reason": "stop", "message": message}
+        for reason in ("stop", "length"):
+            with patch.object(client, "api", return_value=dict(base, done_reason=reason)):
+                response, wall = client.chat("a:latest", "prompt")
+            row = runner.metrics_row("task", "humaneval", response, wall)
+            self.assertTrue(row["done"])
+            self.assertEqual((row["model"], row["role"], row["done_reason"]), ("a", "assistant", reason))
+        for bad in (None, [], {}, dict(base, error="private"), dict(base, done=False), dict(base, done=1),
+                    dict(base, model="b"), dict(base, done_reason="error"), dict(base, done_reason=None),
+                    dict(base, message=dict(message, role="user")), dict(base, message=dict(message, content=None)),
+                    dict(base, message=dict(message, error="private")), dict(base, message=dict(message, tool_calls=[{}])),
+                    *({k: v for k, v in base.items() if k != missing} for missing in base)):
+            with self.subTest(reply=bad), patch.object(client, "api", return_value=bad), \
+                    self.assertRaises(runner.OllamaError) as err:
+                client.chat("a", "prompt")
+            self.assertNotIn("private", str(err.exception))
+
+    def test_saved_chat_contradictions_stop_even_with_legacy_data(self):
+        path = self.path / "A.humaneval.metrics.jsonl"
+        rows = [json.loads(s) for s in path.read_text().splitlines()]
+        for bad in ({"error": "private"}, {"done": False}, {"done": 1}, {"done_reason": "error"},
+                    {"role": "user"}, {"model": "B"}):
+            lines(path, [dict(rows[0], **bad), rows[1]])
+            for cmd in (["repeat-check"], ["repeat-report", "--require-recommendation", "--verdicts", self.scores]):
+                with self.subTest(fields=bad, command=cmd[0]):
+                    code, out, err = self.cli(cmd[0], self.root, *cmd[1:])
+                    self.assertEqual((code, out), (2, ""))
+                    self.assertIn("inconsistent chat metadata", err)
+                    self.assertNotIn("private", err)
+
+    def test_missing_chat_evidence_allows_only_descriptive_use(self):
+        self.full_panel()
+        path = self.path / "A.humaneval.metrics.jsonl"
+        rows = [json.loads(s) for s in path.read_text().splitlines()]
+        lines(path, [dict(rows[0], done_reason="length"), *rows[1:]])
+        self.assertEqual(self.cli("repeat-check", self.root)[0], 0)
+        for missing in ("done", "model", "role", "done_reason"):
+            lines(path, [{k: v for k, v in rows[0].items() if k != missing}, *rows[1:]])
+            code, out, _ = self.cli("repeat-check", self.root)
+            self.assertEqual(code, 1)
+            self.assertIn("chat completion", json.loads(out)["measurement_blockers"][0])
 
     def test_precheck_needs_no_scores_and_omits_sensitive_values(self):
         self.scores.unlink()
@@ -245,7 +291,8 @@ class RepeatTests(unittest.TestCase):
 
         def answer(*args):
             times[0] += 1
-            return DelayedAnswer(message={"content": "inert"}), 1
+            return DelayedAnswer(model="A", done=True, done_reason="stop",
+                                 message={"role": "assistant", "content": "inert"}), 1
 
         client = Mock()
         client.chat.side_effect = answer
@@ -410,7 +457,8 @@ class RepeatTests(unittest.TestCase):
         meter = Mock(kind="power", interval_ms=1000)
         meter.name = "mock"
         meter.describe.return_value = {"source": "mock", "interval_ms": 1000}
-        info = {"files": {t: {"listed_gb": 1} for t in ("a:latest", "b:latest")}}
+        info = {"tool_version": runner.__version__,
+                "files": {t: {"listed_gb": 1, "digest": t} for t in ("a:latest", "b:latest")}}
         with patch.object(scoring, "Scorer", return_value=fake), \
                 patch.object(runner, "Ollama"), patch.object(runner.P, "build", return_value=meter), \
                 patch.object(runner, "preflight", return_value=(info, [])), \
@@ -422,8 +470,23 @@ class RepeatTests(unittest.TestCase):
             self.assertEqual([c.args[3] for c in measure.call_args_list],
                              ["a:latest", "b:latest", "b:latest", "a:latest"])
             self.assertTrue(measure.call_args.args[6]["defer_scoring"])
+            for call in measure.call_args_list:
+                block = Path(call.args[5])
+                block.mkdir(parents=True)
+                write(block / "block.json", {"complete": True, "digest": call.args[3]})
+            self.assertEqual(self.cli(*args)[0], 0)
+            self.assertEqual(measure.call_count, 4)  # All four completed blocks were reused.
             rc, _, err = self.cli("report", path)
             self.assertEqual(rc, 2)
             self.assertIn("repeat-report", err)
             with self.assertRaisesRegex(SystemExit, "resume with --defer-scoring"):
                 self.cli(*args[:-1])
+
+    def test_resume_rejects_an_older_build_before_scoring_or_changing_session(self):
+        path = self.root / "session.json"
+        write(path, {"tool_version": "0.1.1.dev1", "defer_scoring": True})
+        prior = path.read_bytes()
+        with patch.object(scoring, "Scorer", side_effect=AssertionError("no scoring")), \
+                self.assertRaisesRegex(SystemExit, "original JoulePick version"):
+            self.cli("run", "a", "b", "--out", self.root, "--repeats", "2", "--defer-scoring")
+        self.assertEqual(path.read_bytes(), prior)

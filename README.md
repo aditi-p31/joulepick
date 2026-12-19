@@ -10,7 +10,7 @@ The method comes from the paper "Choosing Quantized Code LLMs by File Size and E
 
 ## Try the repeat comparison offline
 
-The repeat commands are available in this source preview. The published 0.1.0 package predates them. For the CLI, install this checkout in a fresh virtual environment with `python3 -m pip install .` and check `joulepick --version` for `0.1.1.dev1`. The offline example works directly from the source tree.
+The repeat commands are available in this source preview. The published 0.1.0 package predates them. For the CLI, install this checkout in a fresh virtual environment with `python3 -m pip install .` and check `joulepick --version` for `0.1.1.dev2`. The offline example works directly from the source tree.
 
 Run `python3 examples/repeat_demo.py` from this checkout with Python 3.9+. Two synthetic files swap places on a second pass. See which tasks changed, total joules per successful attempt, and why the tool withholds a recommendation. This example uses only the standard library and precomputed outcomes.
 

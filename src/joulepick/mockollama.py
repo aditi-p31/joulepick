@@ -106,7 +106,8 @@ class MockOllama:
                     outer.busy.set(-1)
                     dur = time.monotonic() - t0
                     n_tok = max(1, round(m.get("tok_s", 300) * 0.9 * dur))   # a steady simulated decode speed
-                    return self.reply({"message": {"role": "assistant", "content": f"```python\n{code}\n```"},
+                    return self.reply({"model": model,
+                                       "message": {"role": "assistant", "content": f"```python\n{code}\n```"},
                                        "done": True, "done_reason": "stop", "eval_count": n_tok,
                                        "eval_duration": int(dur * 0.9e9), "prompt_eval_count": len(prompt) // 4,
                                        "prompt_eval_duration": int(dur * 0.1e9),

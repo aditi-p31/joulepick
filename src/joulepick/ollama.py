@@ -23,6 +23,18 @@ class OllamaError(RuntimeError):
     pass
 
 
+def chat_complete(row, model):
+    """Old metrics lack some fields. Never treat contradictory evidence as missing."""
+    if (row.get("error") is not None or ("done" in row and row["done"] is not True)
+            or ("role" in row and row["role"] != "assistant")
+            or ("model" in row and (not isinstance(row["model"], str)
+                                   or normalize(row["model"]) != normalize(model)))
+            or row.get("done_reason") not in (None, "stop", "length")):
+        raise OllamaError("inconsistent Ollama chat response")
+    # Under a fixed generation budget, hitting the token cap is a measured outcome.
+    return all(k in row for k in ("done", "role", "model")) and row.get("done_reason") is not None
+
+
 class Ollama:
     def __init__(self, host=None):
         self.host = (host or os.environ.get("OLLAMA_HOST") or "http://127.0.0.1:11434").rstrip("/")
@@ -93,11 +105,17 @@ class Ollama:
             "options": {"temperature": 0.0, "seed": seed, "num_predict": max_tokens, "num_ctx": num_ctx},
             "keep_alive": "30m",
         })
-        return resp, time.monotonic() - t0
+        wall = time.monotonic() - t0
+        message = resp.get("message") if isinstance(resp, dict) else None
+        if (not isinstance(message, dict) or not isinstance(message.get("content"), str)
+                or message.get("error") is not None or message.get("tool_calls")
+                or not chat_complete(dict(resp, role=message.get("role")), model)):
+            raise OllamaError("missing or invalid Ollama chat response")
+        return resp, wall
 
 
 def metrics_row(task_id, dataset, resp, wall):
-    """The per-task telemetry line P1's generate.py wrote, plus the dataset."""
+    """P1 telemetry with the dataset and the checked chat completion fields."""
     return {
         "task_id": task_id, "dataset": dataset, "wall_s": round(wall, 3), "ts": time.time(),
         "prompt_eval_count": resp.get("prompt_eval_count"),
@@ -106,5 +124,6 @@ def metrics_row(task_id, dataset, resp, wall):
         "eval_duration_ns": resp.get("eval_duration"),
         "load_duration_ns": resp.get("load_duration"),
         "total_duration_ns": resp.get("total_duration"),
-        "done_reason": resp.get("done_reason"),
+        "model": resp["model"], "role": resp["message"]["role"],
+        "done": resp["done"], "done_reason": resp["done_reason"],
     }

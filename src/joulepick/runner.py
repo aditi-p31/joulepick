@@ -245,6 +245,7 @@ def run_block(client, sampler, scorer, tag, task_list, bdir, info, args, pass_no
         time.sleep(args.cooldown_s)
     sampler.start(os.path.join(bdir, "power.jsonl"))
     healthy = False
+    files = {}
     try:
         time.sleep(min(2.0, args.idle_s))         # let the sampler settle before the idle window
         a = time.time()
@@ -266,7 +267,6 @@ def run_block(client, sampler, scorer, tag, task_list, bdir, info, args, pass_no
             raise SystemExit(f"{tag} does not fit in GPU memory: {share:.0f}% of it runs on the CPU, which the GPU "
                              "energy meter does not see, so its energy cannot be compared. Leave it out of the "
                              "command; finished files are kept.")
-        files = {}
         wait = getattr(args, "retry_wait_s", 10.0)
         for i, (ds, tid) in enumerate(task_list, 1):
             if ds not in files:
@@ -296,8 +296,6 @@ def run_block(client, sampler, scorer, tag, task_list, bdir, info, args, pass_no
             sf.flush(); mf.flush()
             if i % 10 == 0 or i == len(task_list):
                 log(f"  {i}/{len(task_list)} tasks")
-        for sf, mf in files.values():
-            sf.close(); mf.close()
         block["t_end"] = time.time()
         time.sleep(min(1.0, args.idle_s))         # the last window ends inside the log
         healthy = sampler.healthy()
@@ -311,6 +309,9 @@ def run_block(client, sampler, scorer, tag, task_list, bdir, info, args, pass_no
             client.unload(tag)
         except OllamaError:
             pass
+        for sf, mf in files.values():
+            sf.close()
+            mf.close()
     problems = [] if healthy else ["the energy sampler stopped or failed during the block"]
     problems += A.block_problems(bdir, block, sampler.kind, interval_s=sampler_interval_ms(sampler) / 1000.0)
     if problems:
@@ -361,6 +362,14 @@ def run(args):
     lock = Lock(os.path.join(args.out, ".lock"))
     mock = awake = None
     try:
+        sp = os.path.join(args.out, "session.json")
+        old = A.read_json(sp)
+        defer = getattr(args, "defer_scoring", False)
+        if os.path.exists(sp) or os.path.isdir(os.path.join(args.out, "blocks")):
+            if not isinstance(old, dict) or old.get("tool_version") != __version__:
+                raise SystemExit("resume with the original JoulePick version or choose a new --out folder")
+            if old.get("defer_scoring") and not defer:
+                raise SystemExit("this run defers generated code execution, resume with --defer-scoring")
         scorer = scoring.Scorer()
         ids = {ds: scorer.ids(ds) for ds in args.datasets}
         task_list = T.select(ids, args.suite, args.datasets, args.limit)
@@ -386,11 +395,6 @@ def run(args):
             raise SystemExit("a model is named twice")
         if args.reference and normalize(args.reference) not in models:
             raise SystemExit(f"--reference {args.reference} is not among the models")
-        sp = os.path.join(args.out, "session.json")
-        old = A.read_json(sp) if os.path.exists(sp) else None
-        defer = getattr(args, "defer_scoring", False)
-        if (old or {}).get("defer_scoring") and not defer:
-            raise SystemExit("this run defers generated code execution, resume with --defer-scoring")
         settings = {"suite": args.suite, "datasets": list(args.datasets), "limit": args.limit,
                     "max_tokens": args.max_tokens, "num_ctx": args.num_ctx, "seed": args.seed,
                     "idle_s": args.idle_s, "cooldown_s": args.cooldown_s, "n_tasks": len(task_list)}
@@ -401,7 +405,7 @@ def run(args):
                              "use a new --out folder")
         info, warn = preflight(client, sampler, scorer, models, task_list, args, old)
         if old:
-            for k in ("tool_version", "ollama_version", "evalplus_version"):
+            for k in ("ollama_version", "evalplus_version"):
                 if old.get(k) != info.get(k):
                     warn.append(f"{k} changed between sessions of this run: {old.get(k)} then {info.get(k)}")
         for w in warn:

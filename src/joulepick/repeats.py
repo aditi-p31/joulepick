@@ -15,6 +15,7 @@ import sys
 from urllib.parse import urlsplit
 
 from . import __version__, analyze as A, energy as E, select as S, tasks as T
+from .ollama import OllamaError, chat_complete
 
 
 class InvalidRun(ValueError):
@@ -280,6 +281,12 @@ def read_run(run_dir, worker=False):
                     require(isinstance(tid, str) and tid and isinstance(raw, str) and
                             (m["dataset"], m["task_id"]) == (ds, tid), "sample and metric keys differ")
                     require(_positive(m["ts"]) and _positive(m["wall_s"]), "unusable task window")
+                    try:
+                        confirmed = chat_complete(m, tag)
+                    except OllamaError as exc:
+                        raise InvalidRun("inconsistent chat metadata") from exc
+                    if not confirmed and source in {"macmon", "nvml"} and "measurement_id" in b:
+                        flags.append("chat completion or model identity unconfirmed")
                     key = (ds, tid, digest(raw.encode("utf-8")))
                     keys.append(key)
                     solutions[key] = raw if worker else None
