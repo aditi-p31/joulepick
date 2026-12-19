@@ -45,7 +45,11 @@ On exit 1, read the JSON. On exit 2 there is no report. A job should stop on any
 
 ## Use a measured run
 
-With this checkout installed, prepare your usual Ollama models and energy meter. Run the same command to resume an interruption, including `--defer-scoring`. Select a **new directory outside the checkout**. For example, on a suitable measurement machine with these models already present, run
+With this checkout installed, prepare your usual Ollama models and energy meter. For a new run, choose a **new directory outside the checkout**.
+
+To resume an interrupted run, use the original JoulePick version, command and output directory, including `--defer-scoring` if you used it originally. The measurement ID includes the tool version. After upgrading, start in a new directory to avoid combining passes from different versions.
+
+For example, on a measurement machine with these models already present, run
 
 ```sh
 joulepick run qwen2.5-coder:1.5b qwen2.5-coder:3b \
