@@ -34,7 +34,8 @@ def make_fixture(root):
                "evalplus_version": key["evalplus"], "dataset_hashes": key["dataset_hashes"],
                "selftest": {"key": key, "ok": True, "known_unpassable": [], "of": 2, "passed": 2},
                "machine": "fixture", "python": "fixture", "platform": "fixture",
-               "tool_version": "fixture", "ollama_version": "fixture"}
+               "tool_version": "fixture", "ollama_version": "fixture",
+               "ollama_host": "http://127.0.0.1:11434"}
     write(root / "session.json", session)
     scores = {}
     for tag, passes in answers.items():

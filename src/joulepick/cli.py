@@ -15,6 +15,22 @@ def budgets(s):
         raise argparse.ArgumentTypeError("budgets are GB numbers separated by commas, e.g. 0.5,1,2,4,8")
 
 
+def repeat_budgets(s):
+    if any(not part.strip() for part in s.split(",")):
+        raise argparse.ArgumentTypeError("missing size budget")
+    return budgets(s)
+
+
+class RepeatOption(argparse.Action):
+    """Reject conflicting options instead of dropping a shared job's inputs."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        previous = getattr(namespace, self.dest, None)
+        if previous is not None and previous != values:
+            parser.error(f"conflicting values for {option_string}")
+        setattr(namespace, self.dest, values)
+
+
 def datasets(s):
     out = tuple(x.strip() for x in s.split(",") if x.strip())
     bad = [x for x in out if x not in ("humaneval", "mbpp")]
@@ -42,9 +58,16 @@ def cmd_report(a):
 def cmd_repeats(a):
     from . import repeats
     try:
-        if a.cmd == "repeat-report":
-            result = repeats.report(a.run_dir, a.verdicts, a.budgets)
+        if a.cmd == "repeat-check":
+            result = repeats.check(a.run_dir)
             print(json.dumps(result, indent=2, allow_nan=False))
+            return int(bool(result["measurement_blockers"]))
+        if a.cmd == "repeat-report":
+            options = {} if a.budgets is None else {"budgets": a.budgets}
+            result = repeats.report(a.run_dir, a.verdicts, **options)
+            print(json.dumps(result, indent=2, allow_nan=False))
+            if a.require_recommendation and any(b["recommendation"] is None for b in result["budgets"]):
+                return 1
         else:
             repeats.score_worker(a.run_dir, a.out, a.execute_in_isolation)
         return 0
@@ -170,10 +193,17 @@ def parser():
     rp.add_argument("--idle", choices=["pooled", "block"], help="default: what the run used")
     rp.set_defaults(fn=cmd_report)
 
+    rc = sub.add_parser("repeat-check", help="check measurements and count distinct answers before scoring")
+    rc.add_argument("run_dir")
+    rc.set_defaults(fn=cmd_repeats)
+
     rr = sub.add_parser("repeat-report", help="compare complete passes from precomputed scores, offline")
     rr.add_argument("run_dir")
-    rr.add_argument("--verdicts", required=True, help="score bundle from repeat-score")
-    rr.add_argument("--budgets", type=budgets, default=(0.5, 1, 2, 4, 8), help="listed-size budgets in GB")
+    rr.add_argument("--verdicts", action=RepeatOption, required=True, help="score bundle from repeat-score")
+    rr.add_argument("--budgets", action=RepeatOption, type=repeat_budgets,
+                    help="listed-size budgets in GB (default 0.5,1,2,4,8)")
+    rr.add_argument("--require-recommendation", action="store_true",
+                    help="keep the report but exit 1 if any requested budget lacks a recommendation")
     rr.set_defaults(fn=cmd_repeats)
 
     rs = sub.add_parser("repeat-score", help="execute generated code in an operator-isolated Linux worker")

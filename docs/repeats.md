@@ -17,11 +17,30 @@ The two commands produce the same JSON report. The second can also be used on a 
 
 A loses one task, B gains it. Their `pass_leaders` are `["A", "B"]`. B uses fewer joules at equal pooled successes, so it appears as `observed_leader`. The ranking reverses between passes and the evidence is synthetic, so `recommendation` is `null`. Look at `withheld_because` for the reasons.
 
+## Decide when a job should stop
+
+Run these commands separately after creating the example above. Both intentionally exit **1** on this fixture. In a job using `set -e`, handle this status explicitly so you can retain and inspect the JSON.
+
+```sh
+PYTHONPATH=src python3 -m joulepick repeat-check repeat-demo
+PYTHONPATH=src python3 -m joulepick repeat-report repeat-demo \
+  --verdicts repeat-demo/verdicts.json --budgets 1 --require-recommendation
+```
+
+| Command | Exit 0 | Exit 1 | Exit 2 |
+|---|---|---|---|
+| `repeat-check` | Measurements passed the initial checks | Measurements allow descriptive analysis only | Invalid input |
+| `repeat-report` | Valid JSON, possibly a null recommendation | Unused | Invalid input |
+| `repeat-report --require-recommendation` | Every requested budget has a recommendation | At least one is withheld | Invalid input |
+
+On exit 1, read the JSON. On exit 2 there is no report. A job should stop on any unexpected status. Specify the actual budgets in one comma-separated list. The default checks 0.5, 1, 2, 4 and 8 GB, and some may fit fewer than two files. Empty entries and conflicting repeated options are errors. The opt-in flag changes only the exit status. Keep the report private because it can contain model names, task IDs and fingerprints. Never select a file solely from `observed_leader`.
+
 ## How to read the numbers
 
 - `j_per_solve` divides total marginal joules from **all** measured attempts by total successes. A spends 200 J for three successes, including the cost of the failed attempt. A zero denominator gives `null`.
 - `solve_flips` counts distinct tasks that both pass and fail across repeats. `flipped_tasks` lists their IDs. Per-pass answer changes, gains and losses compare with pass 1. Identical raw answers to the same task share one verdict. This measures changes in generated answers and does not test whether the scorer itself is nondeterministic.
-- Among fitting files, the ranking maximizes successes and breaks ties by lower J/solve. An exact tie remains unresolved. A recommendation needs at least two fitting files, a unique consistent leader across every pass and the pooled comparison, at least ten successes per fitting file per pass, and a full, unrestricted run without flags. It describes **this measurement only**. Repeats share tasks, so this command makes no independent-sample significance claim.
+- Among fitting files, the ranking maximizes successes and breaks ties by lower J/solve. With equal successes, costs within a relative or absolute tolerance of 1e-12 in J/solve remain tied to avoid decisions caused by floating-point roundoff. This tolerance says nothing about physical measurement error. Small numerical differences may still be unimportant in practice.
+- A recommendation needs at least two fitting files, a unique consistent leader across every pass and the pooled comparison, at least ten successes per fitting file per pass, and a full, unrestricted run without flags. It describes **this measurement only**. Repeats share tasks, so this command makes no independent-sample significance claim.
 - Existing `run` and `report` retain the historical calculation and CSV outputs. `first_pass_formula_j_per_solve` evaluates mean pass energy divided by pass 1 successes using **the current verdicts** on the complete panel. Regrading or omitting old partial passes may change that value relative to an archived report. The paper’s bundled data and `p1-check` are unchanged.
 
 ## Use a measured run
@@ -35,7 +54,17 @@ joulepick run qwen2.5-coder:1.5b qwen2.5-coder:3b \
 
 The measurement process runs EvalPlus reference checks and records model answers. It leaves generated answers unevaluated and skips historical report generation. Default `run` without this option still executes generated code for pass 1 on the measurement machine. Use the deferred workflow to keep that execution separate.
 
-If you already have complete repeated measurements, use them directly with the worker below. Older blocks without the measurement fingerprint are descriptive only. Keep `session.json`, every declared block, and all file contents unchanged. The new report ignores historical `.serial.jsonl` files because those verdicts lack a binding to the exact raw answer.
+Check the completed measurements **before** allocating a scoring worker.
+
+```sh
+joulepick repeat-check ../repeat-run
+```
+
+The check reads the measurement files as data and needs no verdicts. The example fixture has eight attempts, three distinct task-answer pairs to score and two answer changes across four comparisons with pass 1. The count of changes includes every later pass compared with that file's first pass. A change in text alone cannot establish a change in correctness. No answers, model names, task IDs, endpoint or hashes appear in this summary.
+
+Review `measurement_blockers` before deciding whether descriptive results are worth scoring. An empty list leaves budget fit, correctness and ranking unresolved. Compare the recorded energy rule and idle mode with any archived report. A historical report can override the recorded rule. The repeat commands use the session setting, so gap-weighted energy (`dt`) may differ from a fixed-interval total (`count`) for the same log.
+
+Keep `session.json`, every declared block and all file contents unchanged. The new report ignores historical `.serial.jsonl` files because those verdicts lack a binding to the exact raw answer.
 
 ## Optional scoring worker for Linux
 
@@ -69,6 +98,14 @@ The worker verifies EvalPlus 0.3.1, dataset hashes, the ordered task selection a
 
 `repeat-report` reads JSON files only. It verifies a SHA-256 fingerprint over the session, block metadata, power, samples and metrics, then requires exactly one outcome for each distinct dataset, task ID and SHA-256 of the raw UTF-8 solution. It checks declared provenance and outcome consistency. Fingerprints detect mix-ups and edits to inputs. They cannot authenticate the worker or prove the truth of reported scores. The report includes both the run and verdict-file fingerprints for auditing.
 
-Missing or incompatible passes, task mismatches, invalid energy coverage, unknown GPU placement under a counter, stale inputs, scorer errors and malformed verdicts fail with status 2. Recover clean input files or repeat the measurement, then regenerate verdicts in isolation. A valid descriptive report exits 0 even when it withholds a recommendation. Automation should check `recommendation` before acting.
+Missing or incompatible passes, task mismatches, invalid energy coverage, unknown GPU placement under a counter, stale inputs, scorer errors and malformed verdicts fail with status 2. JSON with duplicate fields or nonfinite numbers is invalid. Recover clean input files or repeat the measurement, then regenerate verdicts in isolation.
+
+Real meter blocks must be disjoint from the start of idle through the end of measurement. Adjacent boundaries can touch. A resumed run that no longer alternates file order between passes is descriptive only. A copied block with its original times will fail. Timestamps cannot prove independence if someone rewrites them.
+
+New blocks bind the recorded Ollama URL to the measurement fingerprint. Older fingerprints and missing or non-loopback endpoints allow descriptive results only. Confirm that inference actually ran on the metered machine. A localhost URL can still reach a proxy or tunnel. A changed bound endpoint invalidates the run.
+
+Task times allow 1 ms for rounding. Some older Mac logs without a measurement fingerprint timestamped an answer after writing it, shifting its inferred window. For descriptive analysis only, a larger overlap between adjacent tasks may be read when it is shorter than one requested sampling interval, starts and ends are strictly increasing, and no power sample falls in the overlap. These logs always carry a warning. New measurements timestamp each task before writing its answer. NVML counter logs require nonnegative integer millijoules and subtract the initial counter reading before conversion to joules.
+
+For macmon, every sample must include finite, nonnegative JSON numbers for `cpu_power`, `gpu_power` and `ram_power`, including during idle. A measured zero is valid. A missing or null rail can make a model look cheaper even with complete time coverage. The repeat commands reject that recording with status 2. Record the affected run again without filling gaps with zeros.
 
 The fixture and mocked worker tests run offline with `PYTHONPATH=src python3 -m unittest tests.test_repeats`. They do not validate the Docker build, real EvalPlus execution, hardware telemetry or VM isolation. Verify those in your own isolated environment before relying on measured results.

@@ -286,8 +286,10 @@ def run_block(client, sampler, scorer, tag, task_list, bdir, info, args, pass_no
                 except OllamaError as e2:
                     raise SystemExit(f"{tag} failed twice on {tid}: {e2}\nRun the same command again to measure "
                                      "this file from the start; finished files are kept.")
-            sf.write(json.dumps({"task_id": tid, "solution": resp.get("message", {}).get("content", "")}) + "\n")
+            # Stamp the request before encoding or writing the answer. A slow
+            # write would otherwise shift this task's inferred energy window.
             row = metrics_row(tid, ds, resp, wall)
+            sf.write(json.dumps({"task_id": tid, "solution": resp.get("message", {}).get("content", "")}) + "\n")
             if retried:
                 row["retried"] = True
             mf.write(json.dumps(row) + "\n")

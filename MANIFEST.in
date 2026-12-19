@@ -1,0 +1,4 @@
+include docs/repeats.md
+include examples/repeat_demo.py
+include examples/score.Dockerfile
+include tests/__init__.py

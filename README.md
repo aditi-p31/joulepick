@@ -12,7 +12,7 @@ The method comes from the paper "Choosing Quantized Code LLMs by File Size and E
 
 Run `python3 examples/repeat_demo.py` from this checkout with Python 3.9+. Two synthetic files swap places on a second pass. See which tasks changed, total joules per successful attempt, and why the tool withholds a recommendation. This example uses only the standard library and precomputed outcomes.
 
-The [repeat guide](docs/repeats.md) covers `repeat-report`, using existing runs and measuring with `--defer-scoring` to keep generated code execution off the measurement machine.
+Before scoring, run `joulepick repeat-check RUN_DIR` to count distinct answers and see whether the measurements rule out a recommendation. Use `repeat-report --require-recommendation` in a job that needs an actionable result at every requested size. The [repeat guide](docs/repeats.md) explains the exit codes and how to measure with `--defer-scoring` to keep generated code execution off the measurement machine.
 
 ## Why count energy per solved task
 

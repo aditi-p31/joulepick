@@ -155,7 +155,7 @@ class RepeatTests(unittest.TestCase):
         with self.assertRaisesRegex(R.InvalidRun, "pass 2 directory"):
             R.read_run(self.root)
 
-    def test_real_meter_format_full_suite_with_synthetic_data(self):
+    def full_panel(self, order=("A", "B", "B@2", "A@2")):
         session = json.loads((self.root / "session.json").read_text())
         session["sampler"].update(source="macmon", scope="CPU + GPU + memory rails (IOReport estimates)")
         task_ids = [f"HumanEval/{i}" for i in range(164)]
@@ -166,24 +166,156 @@ class RepeatTests(unittest.TestCase):
         for tag in session["files"]:
             session["files"][tag]["digest"] = R.digest(tag.encode())
         write(self.root / "session.json", session)
-        for path in (self.root / "blocks").iterdir():
+        for index, name in enumerate(order):
+            path = self.root / "blocks" / name
+            start = index * 180
             b = json.loads((path / "block.json").read_text())
             tag = b["tag"]
             b.update(measurement_id=R.measurement_id(session), n_tasks=len(tasks),
+                     t_idle=[start, start + 0.9], t_start=start + 1, t_end=start + 165,
                      digest=session["files"][tag]["digest"])
             write(path / "block.json", b)
             lines(path / "power.jsonl", [{"timestamp": f"1970-01-01T00:{t // 60:02}:{t % 60:02}.500000000Z",
-                                          "cpu_power": 1, "gpu_power": int(t > 0), "ram_power": 0}
-                                         for t in range(166)])
+                                          "cpu_power": 1, "gpu_power": int(t > start), "ram_power": 0}
+                                         for t in range(start, start + 166)])
             lines(path / f"{tag}.humaneval.metrics.jsonl",
-                  [{"dataset": ds, "task_id": tid, "ts": 2 + i, "wall_s": 1, "load_duration_ns": 0}
+                  [{"dataset": ds, "task_id": tid, "ts": start + 2 + i, "wall_s": 1, "load_duration_ns": 0}
                    for i, (ds, tid) in enumerate(tasks)])
             lines(path / f"{tag}.humaneval.samples.jsonl",
                   [{"task_id": tid, "solution": "inert"} for ds, tid in tasks])
+
+    def test_real_meter_format_full_suite_with_synthetic_data(self):
+        self.full_panel()
         run = R.read_run(self.root)
         self.assertEqual(run["flags"], [])
         self.assertTrue(all(d["energy_j"] == 164 for d in run["blocks"]))
         self.assertEqual(len(run["solutions"]), 164)
+        code, out, err = self.cli("repeat-check", self.root)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["attempts"], 656)
+
+    def test_precheck_needs_no_scores_and_omits_sensitive_values(self):
+        self.scores.unlink()
+        with patch.object(scoring, "Scorer", side_effect=AssertionError("no scorer allowed")):
+            code, out, err = self.cli("repeat-check", self.root)
+        self.assertEqual((code, err), (1, ""))
+        self.assertEqual(json.loads(out), {
+            "schema": "joulepick-repeat-check-v1", "files": 2, "passes_per_file": 2,
+            "analysis": {"rule": "dt", "idle": "pooled"},
+            "tasks_per_pass": 2, "attempts": 8, "distinct_task_answers": 3,
+            "changed_answers_from_first": 2, "measurement_blockers": ["simulation, screening or limited run"]})
+        (self.path / "power.jsonl").write_text('{"private": NaN}')
+        self.assertEqual(self.cli("repeat-check", self.root)[:2], (2, ""))
+
+    def test_repeated_order_withheld_and_overlapping_blocks_invalid(self):
+        self.full_panel(("A", "B", "A@2", "B@2"))
+        self.assertIn("measurement order", R.check(self.root)["measurement_blockers"][0])
+        path = self.root / "blocks" / "B" / "block.json"
+        record = json.loads(path.read_text())
+        write(path, dict(record, t_end=361))
+        with self.assertRaisesRegex(R.InvalidRun, "overlapping measurement blocks"):
+            R.check(self.root)
+        for bad in (None, True, 320):
+            write(path, dict(record, t_end=bad))
+            with self.subTest(value=bad), self.assertRaisesRegex(R.InvalidRun, "measurement end"):
+                R.check(self.root)
+
+    def test_legacy_macmon_jitter_requires_unambiguous_sample_assignment(self):
+        d = {"block": {"t_idle": [0, 0.9]},
+             "mets": [{"task_id": "a", "ts": 2, "wall_s": 1},
+                      {"task_id": "b", "ts": 3, "wall_s": 1.009}],
+             "power": [(1.5, 5), (2.5, 5)]}
+        flags = []
+        self.assertEqual(R._check_timing(d, "macmon", 0.2, flags), (0, 3))
+        self.assertIn("legacy task windows overlap between power samples", flags)
+        for source, data in [("nvml", d), ("macmon", dict(d, block=dict(d["block"], measurement_id="id"))),
+                             ("macmon", dict(d, power=[(1.5, 5), (1.995, 5), (2.5, 5)]))]:
+            with self.subTest(meter=source), self.assertRaisesRegex(R.InvalidRun, "overlapping"):
+                R._check_timing(data, source, 0.2, [])
+        with self.assertRaisesRegex(R.InvalidRun, "overlapping"):
+            R._check_timing(d, "macmon", 0.005, [])
+
+    def test_measurement_timestamp_precedes_serialization_of_answer(self):
+        times = [0.0]
+        class DelayedAnswer(dict):
+            def get(self, name, default=None):
+                if name == "message":
+                    times[0] += 0.025
+                return super().get(name, default)
+
+        def answer(*args):
+            times[0] += 1
+            return DelayedAnswer(message={"content": "inert"}), 1
+
+        client = Mock()
+        client.chat.side_effect = answer
+        client.load.return_value = 0.1
+        client.ps.return_value = {}
+        meter = Mock(kind="power", interval_ms=200)
+        path = self.root.parent / "measurement"
+        args = Mock(cooldown_s=0, idle_s=1)
+        info = {"files": {"A": {"size_bytes": 10**9, "listed_gb": 1, "digest": "test"}}}
+        tasks = [("humaneval", f"HumanEval/{i}") for i in range(2)]
+        with patch.object(runner.time, "time", side_effect=lambda: times[0]), \
+                patch.object(runner.time, "sleep"), patch.object(runner, "log"), \
+                patch.object(runner.A, "block_problems", return_value=[]):
+            runner.run_block(client, meter, Mock(), "A", tasks, path, info, args)
+        metrics = [json.loads(s) for s in (path / "A.humaneval.metrics.jsonl").read_text().splitlines()]
+        self.assertEqual([m["ts"] for m in metrics], [1.0, 2.025])
+
+    def test_measurement_endpoint_bound_and_old_hash_descriptive(self):
+        self.full_panel()
+        sp = self.root / "session.json"
+        s = json.loads(sp.read_text())
+        path = self.path / "block.json"
+        original = json.loads(path.read_text())
+        write(path, dict(original, measurement_id=R.measurement_id(s, include_host=False)))
+        self.assertIn("older block lacks endpoint provenance", R.check(self.root)["measurement_blockers"])
+        write(sp, dict(s, ollama_host="http://localhost:9000"))
+        with self.assertRaisesRegex(R.InvalidRun, "measurement setup changed"):
+            R.check(self.root)
+        for host in ("http://127.0.0.1:11434", "http://[::1]", "https://localhost/"):
+            self.assertTrue(R._loopback(host))
+        for host in (None, "", "http://localhost.example", "http://0.0.0.0", "http://[::1]example",
+                     "http://localhost:0", "http://user@localhost", "http://localhost/path"):
+            self.assertFalse(R._loopback(host))
+
+    def test_duplicate_keys_and_nonfinite_numbers_rejected_at_any_depth(self):
+        for value in (r'{"id":0,"\u0069d":0}', '{"numbers":[NaN]}', '1e999', '-Infinity'):
+            with self.subTest(input=value), self.assertRaises(R.InvalidRun):
+                R._parse(value)
+        self.scores.write_text('{"scores": [], ' + json.dumps(self.bundle)[1:])
+        with self.assertRaisesRegex(R.InvalidRun, "duplicate JSON field"):
+            self.report()
+
+    def test_nvml_origin_and_numeric_ties(self):
+        def read(origin):
+            rows = [{"t": i, "e_mj": origin + increment} for i, increment in enumerate([0, 10000, 60001])]
+            return R._energy_input(rows, "counter", "nvml", {"t_idle": [0, 1]}, [])["counter"].e
+        self.assertEqual(read(991029), read(998451))
+        self.assertEqual(read(2**55), [0, 10, 60.001])
+        for bad in (1.5, -1):
+            with self.assertRaisesRegex(R.InvalidRun, "invalid cumulative"):
+                read(bad)
+        files = {"A": {"successes": 163, "j_per_solve": 40.0},
+                 "B": {"successes": 163, "j_per_solve": 40.0 + 1e-13}}
+        self.assertIsNone(R._leader(files))
+        files["B"]["j_per_solve"] += 0.001 / 163
+        self.assertEqual(R._leader(files), "A")
+        files["B"]["successes"] += 1
+        self.assertEqual(R._leader(files), "B")
+
+    def test_automation_status_preserves_json_and_rejects_conflicts(self):
+        args = ["repeat-report", self.root, "--verdicts", self.scores]
+        code, out, err = self.cli(*args)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual([b["budget_gb"] for b in json.loads(out)["budgets"]], [0.5, 1, 2, 4, 8])
+        self.assertEqual(self.cli(*args, "--require-recommendation"), (1, out, ""))
+        for opts in (["--budgets", "1,,2"], ["--budgets", "1", "--budgets", "2"],
+                     ["--verdicts", "other.json"]):
+            with self.subTest(opts=opts), self.assertRaises(SystemExit) as stop:
+                self.cli(*args, *opts)
+            self.assertEqual(stop.exception.code, 2)
 
     def test_counter_residency_and_energy(self):
         session = json.loads((self.root / "session.json").read_text())
@@ -200,6 +332,29 @@ class RepeatTests(unittest.TestCase):
         write(self.path / "block.json", dict(b, size_vram=9))
         with self.assertRaisesRegex(R.InvalidRun, "GPU residency"):
             R.read_run(self.root)
+
+    def test_macmon_requires_measured_rails_before_summing(self):
+        # A positive CPU reading can hide a null GPU reading in every task.
+        idle = {"timestamp": "1970-01-01T00:00:00.500Z",
+                "cpu_power": 1.0, "gpu_power": 0, "ram_power": 0}
+        busy = dict(idle, timestamp="1970-01-01T00:00:01.500Z", cpu_power=2, gpu_power=4)
+        block = {"t_idle": [0, 0.9]}
+
+        def read(rows):
+            return R._energy_input(rows, "power", "macmon", block, [])
+
+        self.assertEqual(read([idle, busy])["power"], [(0.5, 1.0), (1.5, 6.0)])
+        for i in (0, 1):
+            for key in ("cpu_power", "gpu_power", "ram_power"):
+                for value in (None, False, True, "", "2", -0.1, float("nan"), float("inf")):
+                    rows = [idle.copy(), busy.copy()]
+                    rows[i][key] = value
+                    with self.subTest(sample=i, rail=key, value=value), \
+                            self.assertRaisesRegex(R.InvalidRun, "invalid macmon reading for " + key):
+                        read(rows)
+        del busy["gpu_power"]
+        with self.assertRaisesRegex(R.InvalidRun, "invalid macmon reading for gpu_power"):
+            read([idle, busy])
 
     def test_fails_closed_on_bad_json_or_budget(self):
         args = ["repeat-report", self.root, "--verdicts", self.scores]
