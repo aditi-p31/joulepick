@@ -4,7 +4,7 @@
 
 joulepick measures how much energy a local code model spends for each coding task it solves, on your own machine. It then tells you which model file to download for each disk-size budget.
 
-**[Try JoulePick in your browser](https://huggingface.co/spaces/aditiPatodiya/joulepick)** · [Walkthrough](https://huggingface.co/spaces/aditiPatodiya/joulepick/blob/main/GUIDE.md)
+**[Try JoulePick in your browser](https://huggingface.co/spaces/aditiPatodiya/joulepick)** · [Walkthrough](https://huggingface.co/spaces/aditiPatodiya/joulepick/blob/main/GUIDE.md) · [LLM evaluation toolkit](https://aditi-p31.github.io/llm-evaluation-toolkit/)
 
 Open **Compare** to see why two files that finish one solve apart disagree on 39 tasks. The demo uses recorded MacBook Air M2 results. Keep your own measurements local with the [CSV comparison](#compare-two-files-from-a-saved-csv) below.
 
