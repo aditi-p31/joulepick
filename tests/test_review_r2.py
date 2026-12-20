@@ -38,22 +38,15 @@ def result(out):
     return A.read_json(os.path.join(out, "results", "result.json"))
 
 
+def setUpModule():
+    # Keep one original per run type across subclasses. Tests only receive private copies.
+    Base.originals = {}
+    Base.root = tempfile.mkdtemp(prefix="joulepick-r2-")
+    unittest.addModuleCleanup(shutil.rmtree, Base.root)
+
+
 class Base(unittest.TestCase):
-    """One plain mock run and one two-pass mock run, copied by each test that edits them."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.base_tmp = tempfile.mkdtemp(prefix="joulepick-r2-")
-        cls.base = os.path.join(cls.base_tmp, "base")
-        rc, _ = run(["run", "--mock", "--out", cls.base, "--limit", "3", "--datasets", "humaneval"])
-        assert rc == 0, rc
-        cls.abba = os.path.join(cls.base_tmp, "abba")
-        rc, _ = run(["run", "--mock", "--out", cls.abba, "--limit", "3", "--datasets", "humaneval", "--repeats", "2"])
-        assert rc == 0, rc
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.base_tmp, ignore_errors=True)
+    """Build the mock fixtures only for tests that need them."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="joulepick-r2t-")
@@ -61,10 +54,15 @@ class Base(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def copy(self, src):
-        dst = os.path.join(self.tmp, os.path.basename(src))
-        shutil.copytree(src, dst)
-        return dst
+    def copy_run(self, repeats=1):
+        name = "base" if repeats == 1 else "abba"
+        if repeats not in self.originals:
+            src = os.path.join(self.root, name)
+            extra = [] if repeats == 1 else ["--repeats", str(repeats)]
+            rc, _ = run(["run", "--mock", "--out", src, "--limit", "3", "--datasets", "humaneval", *extra])
+            self.assertEqual(rc, 0)
+            self.originals[repeats] = src
+        return shutil.copytree(self.originals[repeats], os.path.join(self.tmp, name))
 
     @staticmethod
     def bdir(run_dir, tag, pass_no=1):
@@ -72,7 +70,8 @@ class Base(unittest.TestCase):
 
     def rewrite_power(self, run_dir, tag, fn, pass_no=1):
         p = os.path.join(self.bdir(run_dir, tag, pass_no), "power.jsonl")
-        rows = [json.loads(x) for x in open(p) if x.strip()]
+        with open(p) as f:
+            rows = [json.loads(x) for x in f if x.strip()]
         rows = [r2 for r2 in (fn(r) for r in rows) if r2 is not None]
         with open(p, "w") as f:
             f.writelines(json.dumps(r) + "\n" for r in rows)
@@ -83,7 +82,7 @@ class Base(unittest.TestCase):
 
 class NS1ZeroWatts(Base):
     def test_a_file_whose_log_reads_zero_is_excluded(self):
-        d = self.copy(self.base)
+        d = self.copy_run()
         self.rewrite_power(d, SMALL, lambda r: dict(r, w=0.0))
         res = quiet(A.analyze, d)
         self.assertIn(SMALL, res["excluded"])
@@ -91,14 +90,14 @@ class NS1ZeroWatts(Base):
         self.assertNotIn(SMALL, res["frontier"])
 
     def test_every_log_reading_zero_stops_cleanly(self):
-        d = self.copy(self.base)
+        d = self.copy_run()
         for tag in MOCK_MODELS:
             self.rewrite_power(d, tag, lambda r: dict(r, w=0.0))
         with self.assertRaises(SystemExit):              # not a ZeroDivisionError after the whole run
             quiet(A.analyze, d)
 
     def test_a_log_stuck_at_idle_is_excluded(self):
-        d = self.copy(self.base)
+        d = self.copy_run()
         self.rewrite_power(d, MEDIUM, lambda r: dict(r, w=3.0))
         res = quiet(A.analyze, d)
         self.assertIn(MEDIUM, res["excluded"])
@@ -117,7 +116,7 @@ class NS1ZeroWatts(Base):
 
 class NS2ExcludedFileThatFits(Base):
     def test_label_is_withheld_where_an_excluded_file_fits(self):
-        d = self.copy(self.base)
+        d = self.copy_run()
         open(os.path.join(self.bdir(d, LARGE), "power.jsonl"), "w").close()
         res = quiet(A.analyze, d)
         self.assertIn(LARGE, res["excluded"])
@@ -134,24 +133,24 @@ class NS2ExcludedFileThatFits(Base):
 
 class NS3NotMeasuredYet(Base):
     def test_a_listed_file_without_a_block_is_reported(self):
-        d = self.copy(self.base)
+        d = self.copy_run()
         shutil.rmtree(self.bdir(d, LARGE))
         res = quiet(A.analyze, d)
         self.assertEqual(res["excluded"][LARGE], ["not measured yet (no complete block)"])
         self.assertIn("2 of 3 files have usable results", R.text_report(res))
 
     def test_an_unfinished_block_counts_as_not_measured(self):
-        d = self.copy(self.base)
+        d = self.copy_run()
         p = os.path.join(self.bdir(d, MEDIUM), "block.json")
-        b = json.load(open(p))
+        b = A.read_json(p)
         b["complete"] = False
-        json.dump(b, open(p, "w"))
+        runner.write_json(p, b)
         res = quiet(A.analyze, d)
         self.assertIn(MEDIUM, res["excluded"])
         self.assertNotIn(MEDIUM, res["summary"])
 
     def test_reference_falls_back_with_an_honest_note(self):
-        d = self.copy(self.base)
+        d = self.copy_run()
         shutil.rmtree(self.bdir(d, LARGE))
         res = quiet(A.analyze, d, reference=LARGE)
         self.assertEqual(res["reference"], SMALL)
@@ -218,9 +217,10 @@ class NS5Stalls(Base):
         self.assertTrue(any("stops for 6.0 s" in x for x in w), w)
 
     def test_a_task_window_with_no_sample_is_flagged_and_withholds_the_label(self):
-        d = self.copy(self.base)
+        d = self.copy_run()
         bd = self.bdir(d, SMALL)
-        m = json.loads(open(os.path.join(bd, f"{A.slug(SMALL)}.humaneval.metrics.jsonl")).readline())
+        with open(os.path.join(bd, f"{A.slug(SMALL)}.humaneval.metrics.jsonl")) as f:
+            m = json.loads(f.readline())
         a, z = m["ts"] - m["wall_s"], m["ts"]
         self.rewrite_power(d, SMALL, lambda r: None if a - 0.005 <= r["t"] <= z + 0.005 else r)
         res = quiet(A.analyze, d)
@@ -279,7 +279,7 @@ class NS7OllamaErrors(Base):
 
 class Nit12Passes(Base):
     def test_a_bad_pass_2_is_left_out_while_pass_1_is_used(self):
-        d = self.copy(self.abba)
+        d = self.copy_run(repeats=2)
         open(os.path.join(self.bdir(d, SMALL, 2), "power.jsonl"), "w").close()
         res = quiet(A.analyze, d)
         self.assertNotIn(SMALL, res["excluded"])
@@ -288,7 +288,7 @@ class Nit12Passes(Base):
         self.assertEqual(res["files"][MEDIUM]["passes"], 2)
 
     def test_a_changed_file_is_measured_again_in_both_passes(self):
-        d = self.copy(self.abba)
+        d = self.copy_run(repeats=2)
         with mock.patch.dict(MOCK_MODELS[SMALL], {"digest": "sha256:new"}):
             rc, txt = run(["run", "--mock", "--out", d, "--limit", "3", "--datasets", "humaneval", "--repeats", "2"])
         self.assertEqual(rc, 0, txt)
@@ -297,7 +297,7 @@ class Nit12Passes(Base):
         self.assertEqual(result(d)["files"][SMALL]["digest"], "sha256:new")
 
     def test_idle_rule_line(self):
-        res = quiet(A.analyze, self.base)
+        res = quiet(A.analyze, self.copy_run())
         s = res["idle_sensitivity"]
         self.assertEqual(s["other_rule"], "block")
         for k in ("changed", "max_ratio_change", "frontier_changed", "exclusions_differ"):
@@ -346,7 +346,7 @@ class Nits(Base):
             self.assertIn(msg, str(cm.exception))
 
     def test_resume_refuses_another_sampling_interval(self):
-        d = self.copy(self.base)
+        d = self.copy_run()
         p = os.path.join(d, "session.json")
         s = A.read_json(p)
         s["sampler"]["interval_ms"] = 50

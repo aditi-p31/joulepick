@@ -4,6 +4,10 @@
 
 joulepick measures how much energy a local code model spends for each coding task it solves, on your own machine. It then tells you which model file to download for each disk-size budget.
 
+**[Try JoulePick in your browser](https://huggingface.co/spaces/aditiPatodiya/joulepick)** · [Walkthrough](https://huggingface.co/spaces/aditiPatodiya/joulepick/blob/main/GUIDE.md)
+
+Open **Compare** to see why two files that finish one solve apart disagree on 39 tasks. The demo uses recorded MacBook Air M2 results. Keep your own measurements local with the [CSV comparison](#compare-two-files-from-a-saved-csv) below.
+
 It runs Ollama models on a Mac with Apple Silicon or on Linux with an NVIDIA GPU (experimental). The default workflow checks first-pass answers by running EvalPlus tests. The idle power of the machine is taken out, so the energy counted is the energy the model adds.
 
 The method comes from the paper "Choosing Quantized Code LLMs by File Size and Energy per Solved Task" (Patodiya, [arXiv:2611.17605](https://arxiv.org/abs/2611.17605)), which joulepick's messages call P1.
@@ -22,41 +26,44 @@ The two files solve 366 and 363 tasks. The difference of three hides 48 tasks so
 
 Use this source preview (`0.1.1.dev9`) with a finished, immutable copy of a run graded on pass 1. For deferred scoring follow the [repeat workflow](docs/repeats.md). Keep paths, exports and logs private. A normal in-place `report` can leave previous or partly replaced files after a failure. Earlier versions could also interpret brackets in a run name as a pattern and read a neighboring folder. Regenerate from the original logs.
 
-From the trusted checkout, set `RUN` to the run folder and `ATTEMPT` to a **new** directory name in an existing private workspace outside the run. Use a unique name for every retry. On macOS run the following in a POSIX shell. On Linux use `sha256sum -c SHA256SUMS` for the last command.
+From a trusted checkout, set `RUN` to the run folder. Set `ATTEMPT` to a new directory name in an existing private workspace outside the run and `RECEIPT` to a separate new private file path. Use unique names for every retry. In a POSIX shell run the following.
 
 ```sh
 (
   umask 077
-  PYTHONPATH=src python3 -BS -m joulepick report "${RUN:?}" --fresh-output "${ATTEMPT:?}" || exit 2
-  cd "$ATTEMPT/results" || exit 2
-  shasum -a 256 -c SHA256SUMS
+  set -C
+  PYTHONPATH=src python3 -BS -m joulepick report "${RUN:?}" --fresh-output "${ATTEMPT:?}" >"${RECEIPT:?}"
 )
 ```
 
-Stop on any failure. Expect one JSON receipt with `status` equal to `exported`, followed by five successful file checks. For a handoff keep the receipt from this invocation separately. Match the SHA-256 of the received `SHA256SUMS` to `sha256sums_sha256` in that trusted receipt before checking the files. Checksums detect file changes. They cannot verify which run the operator selected or whether its inputs changed during analysis.
+Stop on any failure. A failed command can leave an empty receipt. Keep the receipt from the successful invocation in a trusted location separate from the export. If a teammate runs the comparison, give them the receipt through a trusted channel. A receipt supplied by the same untrusted source as the files cannot establish their origin.
 
-**Exported means the files are complete.** Read `report.md` for excluded files and invalid results. A completed export can still withhold a pick. For private comparisons keep the files local. Use only the nine-column CSV and matching JSON from this attempt. Substitute the exact two `config` names and planned number of tasks per file.
+Set `CONFIG_A` and `CONFIG_B` to the exact two config names and `TASKS` to the planned number of tasks per file. Keep all five exported files and `SHA256SUMS` together in the original layout. Run this check locally.
 
 ```sh
 python3 -ISB examples/paired_csv.py "$ATTEMPT/results/per_task_energy.csv" \
-  "$CONFIG_A" "$CONFIG_B" "$TASKS" --result "$ATTEMPT/results/result.json"
+  "$CONFIG_A" "$CONFIG_B" "$TASKS" --receipt "$RECEIPT"
 ```
 
-The example checks paired dataset and task IDs, unique rows, binary grades and nonnegative decimal energies with positive totals. Zero solves gives a null cost per solve. With `--result`, it checks the reported meter settings, task and solve counts, energy totals and completed passes. It stops on scoring gaps and file warnings.
+Require exit 0 and a fresh JSON result with `receipt_checked` equal to `true`. The example checks the manifest against the saved receipt, verifies all five files and reads the verified CSV and JSON bytes. A missing or changed file stops the comparison with exit 2. The receipt cannot tell you whether the operator selected the intended run, or whether its inputs changed during analysis.
+
+**Exported means the files are complete.** Read `report.md` for exclusions and invalid results. A completed export can still withhold a pick. The example checks paired task IDs, unique rows, binary grades, positive energy totals and the reported meter settings, task counts, solve counts and completed passes. It stops on scoring gaps and file warnings. Zero solves gives a null cost per solve.
+
+For a legacy comparison without a trusted receipt, replace `--receipt "$RECEIPT"` with `--result "$ATTEMPT/results/result.json"`. This checks report aggregates only. For example, replacing the same task ID in both configs could preserve every count. Use a fresh receipt for a handoff.
 
 For every budget listing these two configs as pick and runner-up, the example also checks how many tasks each solved alone. It uses the report's roles even if the command lists the configs in reverse. `paired_counts_checked` is false for CSV alone, older reports without picks, or pairs never compared in a budget. In those cases the exclusive counts come from the CSV alone. Matching aggregates cannot prove the files belong together or recover individual passes.
 
-**The CSV can encode a missing grade or a scorer error as a failed task.** If you have only a nine-column CSV, explicitly replace `--result PATH` with `--csv-only` to describe the recorded values. This mode and the five-column study example report `score_coverage` as `unknown_csv_only`. Exit 0 means the descriptive comparison ran. Exit 2 means the pair could not be read or validated. Keep inputs and shell history private. Output omits identifiers but small totals can be sensitive.
+**The CSV can encode a missing grade or a scorer error as a failed task.** If you have only a nine-column CSV, use `--csv-only` in place of the receipt or report option to describe the recorded values. This mode and the five-column study example report `score_coverage` as `unknown_csv_only`. Exit 0 means the descriptive comparison ran. Exit 2 means the pair could not be read or validated. Keep inputs and shell history private. Output omits identifiers but small totals can be sensitive.
 
 ### Find the lost task privately
 
 Equal totals can hide a loss on a required task. Suppose both files solve three of four support cases. B uses 20 simulated joules per solve and A uses 33.33. If B gains delivery but loses locked accounts, a requirement to solve locked accounts rules B out.
 
-First verify the files against the collector's trusted receipt and keep them unchanged. Rerun the paired example in a private terminal with `--locations` **after** `--result PATH`. The CSV alone cannot establish scoring coverage.
+Keep the files unchanged. Rerun the example in a private terminal with `--locations` **after** `--receipt PATH`. The CSV alone cannot establish scoring coverage.
 
 ~~~sh
 python3 -ISB examples/paired_csv.py "$ATTEMPT/results/per_task_energy.csv" \
-  "$CONFIG_A" "$CONFIG_B" "$TASKS" --result "$ATTEMPT/results/result.json" --locations
+  "$CONFIG_A" "$CONFIG_B" "$TASKS" --receipt "$RECEIPT" --locations
 ~~~
 
 In `private_csv_lines`, each pair gives the original CSV line for A and then B. The header is line 1. For example, `"only_a_solved": [[3, 7]]` means that A solved the task on line 3 and B missed that same task on line 7. Read both rows, match the dataset and task ID to your planned list and inspect the original verdicts. Check `only_b_solved` for gains. Keep these positions out of shared logs. Check tasks missed by both separately. These are first-pass grades. A change in a later pass requires the repeat workflow.
@@ -74,6 +81,8 @@ Use the original nine-column CSV and report together. Check `session.sampler.sou
 
 For example, an NVML report can have top-level `scope` set to the analysis default `rails`. Its actual CSV rows end in `nvml,gpu_board,dt,pooled` when the selected rule is `dt` and idle mode is `pooled`. `session.sampler.scope` is descriptive text. GPU board energy excludes host CPU energy. Preserve the recorded rule and idle mode. Do not edit fields to make files agree.
 
+With `nvml` or `mockctr`, idle subtraction can leave a task below zero. The comparison reports these counts in `below_idle_tasks` and keeps the signed values in the sum. For example, −1 J and 21 J give 20 J across two tasks. Review the idle estimate if many tasks fall below it. Each file still needs a positive energy total. Power-sampled and study rows require nonnegative values.
+
 JoulePick 0.1.0 can write `mock` with kind `counter` in a simulated counter run. The pair reader stops on that conflict. Keep the old logs and use a new output directory for a new simulation with a corrected build. Never present simulated results as hardware measurements.
 
 Review duplicate verdicts, contradictory dataset labels and grades outside measured tasks. For duplicate grades the preview displays the last row for historical consistency. Resolve the underlying records before relying on those totals. A CSV and an old report cannot recover discarded verdicts.
@@ -88,7 +97,7 @@ The Holm adjustment uses every pair of files in the analysis, including files la
 
 The fresh export prints a receipt on success. On failure, diagnostics can contain a run path, model names or the requested reference. An ordinary in-place report can also print session warnings. Use a trusted runner, disable command echo before setting private variables and exclude the workspace from automatic artifact collection. Command arguments can still be visible to other users of the host.
 
-For a local two-file check, set `RUN`, `CONFIG_A`, `CONFIG_B` and `TASKS` as above. Set `PRIVATE_JOB` to a **new absolute directory name** under a private parent outside the run. From this checkout use the following macOS example. On Linux replace `shasum -a 256` with `sha256sum`.
+For a local two-file check, set `RUN`, `CONFIG_A`, `CONFIG_B` and `TASKS` as above. Set `PRIVATE_JOB` to a **new absolute directory name** under a private parent outside the run. From this checkout use a POSIX shell.
 
 ~~~sh
 (
@@ -100,9 +109,8 @@ For a local two-file check, set `RUN`, `CONFIG_A`, `CONFIG_B` and `TASKS` as abo
   out="$PRIVATE_JOB/export"
   PYTHONPATH=src python3 -BS -m joulepick report "${RUN:?}" --fresh-output "$out" \
     >"$PRIVATE_JOB/receipt.json" || exit 2
-  (cd "$out/results" && shasum -a 256 -c SHA256SUMS) || exit 2
   python3 -ISB examples/paired_csv.py "$out/results/per_task_energy.csv" \
-    "${CONFIG_A:?}" "${CONFIG_B:?}" "${TASKS:?}" --result "$out/results/result.json" \
+    "${CONFIG_A:?}" "${CONFIG_B:?}" "${TASKS:?}" --receipt "$PRIVATE_JOB/receipt.json" \
     >"$PRIVATE_JOB/pair.json" || exit 2
 ) 2>/dev/null
 ~~~
@@ -331,6 +339,10 @@ A run folder holds `session.json` (machine, versions, settings), one folder per 
 The energy column keeps the paper's name, `marginal_rail_j_count_rule`, so files can be compared directly. Four columns after the paper's five (`energy_source`, `energy_scope`, `energy_rule`, `idle_rule`) say on every row what that column holds, and `result.json` records the same.
 
 `joulepick report RUN_FOLDER` recomputes the results with other options, for example `--reference`, `--budgets` or `--idle block`.
+
+## Share an observation
+
+[Report a comparison or a problem](https://github.com/aditi-p31/joulepick/issues/new?template=comparison.md). Say whether you used recorded, simulated or measured results. Include what changed or why the comparison was inconclusive. Public issues are optional. Keep private measurements, paths, logs and task data local.
 
 ## Known issues
 

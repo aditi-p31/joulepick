@@ -1,5 +1,7 @@
 """Describe one pair of configs from an existing per_task_energy.csv. No scoring or inference."""
 import csv
+import hashlib
+import io
 import json
 import math
 from pathlib import Path
@@ -24,10 +26,50 @@ def unique_fields(pairs):
     return record
 
 
-def check_result(path, pair, metadata, only):
+def verified_inputs(csv_path, receipt_path):
+    """Read the five files written by report.write_fresh and retain the two inputs we check."""
+    if csv_path.name != "per_task_energy.csv":
+        raise InvalidPair("Use the original per_task_energy.csv inside the fresh export.")
+    folder = csv_path.parent
+    if not receipt_path.is_file():
+        raise InvalidPair("Expected one fresh export receipt.")
+    with receipt_path.open("rb") as stream:
+        raw = stream.read(4097)
+    if len(raw) > 4096:
+        raise InvalidPair("Expected one fresh export receipt.")
+    receipt = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
+    names = ("per_task_energy.csv", "per_file_summary.csv", "picks.csv", "report.md", "result.json")
+    for name in (*names, "SHA256SUMS"):
+        entry = folder / name
+        if entry.is_symlink() or not entry.is_file():
+            raise InvalidPair("Expected all five regular files and SHA256SUMS from the fresh export.")
+    with (folder / "SHA256SUMS").open("rb") as stream:
+        manifest = stream.read(1025)
+    expected_receipt = {"status": "exported", "sha256sums_sha256": hashlib.sha256(manifest).hexdigest()}
+    if len(manifest) > 1024 or receipt != expected_receipt:
+        raise InvalidPair("The export manifest does not match the trusted receipt.")
+
+    # Reconstruct the writer's exact manifest, never opening paths supplied by the manifest.
+    # Parse only the CSV and JSON bytes that were checked, even if files are later replaced.
+    expected = bytearray()
+    inputs = {}
+    for name in names:
+        digest = hashlib.sha256()
+        if name in ("per_task_energy.csv", "result.json"):
+            inputs[name] = (folder / name).read_bytes()
+            digest.update(inputs[name])
+        else:
+            with (folder / name).open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+        expected.extend(f"{digest.hexdigest()}  {name}\n".encode("ascii"))
+    if manifest != expected:
+        raise InvalidPair("Export contents do not match the trusted manifest.")
+    return inputs["per_task_energy.csv"], inputs["result.json"]
+
+
+def check_result(data, pair, metadata, only):
     """Cross-check available report aggregates. They cannot establish row identity."""
-    with path.open(encoding="utf-8") as stream:
-        data = json.load(stream, object_pairs_hook=unique_fields)
     session = data["session"]
     meter = session["sampler"]
     kind = "power" if meter["source"] in ("macmon", "mock") else "counter"
@@ -85,13 +127,20 @@ def check_result(path, pair, metadata, only):
     return checked
 
 
-def compare(path, a, b, expected, result=None, csv_only=False, locations=False):
-    if locations and (not result or csv_only):
-        raise InvalidPair("Private line numbers require --result PATH.")
+def compare(path, a, b, expected, result=None, csv_only=False, locations=False, receipt=None):
+    if sum(map(bool, (result, csv_only, receipt))) > 1:
+        raise InvalidPair("Choose only one report option.")
+    if locations and not (result or receipt):
+        raise InvalidPair("Private line numbers require --result PATH or --receipt PATH.")
     if a == b or expected < 1:
         raise InvalidPair("Use two different config names and a positive task count.")
     pair, settings = {a: {}, b: {}}, set()
-    with path.open(encoding="utf-8-sig", newline="") as stream:
+    if receipt:
+        csv_bytes, result_bytes = verified_inputs(path, receipt)
+        source = io.BytesIO(csv_bytes)
+    else:
+        source = path.open("rb")
+    with io.TextIOWrapper(source, encoding="utf-8-sig", newline="") as stream:
         rows = csv.reader(stream, strict=True)
         header = next(rows, [])
         cols = report.PER_TASK_COLS
@@ -109,9 +158,12 @@ def compare(path, a, b, expected, result=None, csv_only=False, locations=False):
             settings.add(tuple(meta))
             if len(settings) > 1:
                 raise InvalidPair("Use one meter source, scope, integration rule and idle rule.")
-            if (solved not in ("0", "1") or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", raw)
+            # Counter deltas may fall below the idle estimate. The power sampler clips at zero.
+            counter = meta and meta[0] in ("nvml", "mockctr")
+            number = r"-?[0-9]+(?:\.[0-9]+)?" if counter else r"[0-9]+(?:\.[0-9]+)?"
+            if (solved not in ("0", "1") or not re.fullmatch(number, raw)
                     or not math.isfinite(float(raw))):
-                raise InvalidPair("Expected a nonnegative decimal energy and a grade of 0 or 1.")
+                raise InvalidPair("Expected a decimal energy valid for this meter and a grade of 0 or 1.")
             tasks = pair[name]
             if (ds, tid) in tasks or len(tasks) >= expected:
                 raise InvalidPair("Duplicate task or more rows than expected for a config.")
@@ -120,12 +172,17 @@ def compare(path, a, b, expected, result=None, csv_only=False, locations=False):
         raise InvalidPair("Check config names, task count and matching dataset/task IDs.")
 
     metadata = settings.pop()
-    if metadata and not result and not csv_only:
-        raise InvalidPair("Supply --result PATH to check the report or explicitly select --csv-only.")
+    if metadata and not (result or receipt or csv_only):
+        raise InvalidPair("Supply --receipt PATH or --result PATH or explicitly select --csv-only.")
     summary = select.summarize(pair)
     left, right = summary[a]["solved_set"], summary[b]["solved_set"]
     only = {a: len(left - right), b: len(right - left)}
-    checked = check_result(result, pair, metadata, only) if result else False
+    checked = False
+    if result or receipt:
+        if result:
+            result_bytes = result.read_bytes()
+        data = json.loads(result_bytes.decode("utf-8"), object_pairs_hook=unique_fields)
+        checked = check_result(data, pair, metadata, only)
 
     def display(value):
         return float(f"{value:.8g}")
@@ -138,13 +195,18 @@ def compare(path, a, b, expected, result=None, csv_only=False, locations=False):
 
     output = {
         "scope": "descriptive_only", "tasks": expected, "a": stats(a), "b": stats(b),
-        "score_coverage": "report_counts_match" if result else "unknown_csv_only",
+        "score_coverage": "report_counts_match" if result or receipt else "unknown_csv_only",
         "paired_counts_checked": checked,
         "only_a_solved": only[a], "only_b_solved": only[b],
         "b_over_a_joules_per_solve": display(summary[b]["jps"] / summary[a]["jps"]) if left and right else None,
         "meter_fields_present": bool(metadata),
         "mock_meter_reported": metadata[0] in ("mock", "mockctr") if metadata else None,
     }
+    if receipt:
+        output["receipt_checked"] = True
+    if metadata and metadata[0] in ("nvml", "mockctr"):
+        output["below_idle_tasks"] = {key: sum(task["j"] < 0 for task in pair[name].values())
+                                      for key, name in (("a", a), ("b", b))}
     if locations:
         def lines(keys):
             return sorted([pair[a][k]["line"], pair[b][k]["line"]] for k in keys)
@@ -154,7 +216,8 @@ def compare(path, a, b, expected, result=None, csv_only=False, locations=False):
 
 
 if __name__ == "__main__":
-    usage = "Usage: paired_csv.py CSV CONFIG_A CONFIG_B EXPECTED_TASKS [--result PATH [--locations] | --csv-only]"
+    usage = ("Usage: paired_csv.py CSV CONFIG_A CONFIG_B EXPECTED_TASKS "
+             "[--receipt PATH [--locations] | --result PATH [--locations] | --csv-only]")
     if sys.argv[1:] in (["--help"], ["-h"]):
         print(__doc__)
         print(usage)
@@ -164,12 +227,14 @@ if __name__ == "__main__":
     if locations:
         options = options[:-1]
     has_result = len(options) == 2 and options[0] == "--result"
-    if len(sys.argv) < 5 or (options and options != ["--csv-only"] and not has_result):
+    has_receipt = len(options) == 2 and options[0] == "--receipt"
+    if len(sys.argv) < 5 or (options and options != ["--csv-only"] and not (has_result or has_receipt)):
         print(usage, file=sys.stderr)
         sys.exit(2)
     try:
         result = compare(Path(sys.argv[1]), sys.argv[2], sys.argv[3], int(sys.argv[4]),
-                         Path(options[1]) if has_result else None, options == ["--csv-only"], locations)
+                         result=Path(options[1]) if has_result else None, csv_only=options == ["--csv-only"],
+                         locations=locations, receipt=Path(options[1]) if has_receipt else None)
         print(json.dumps(result, allow_nan=False))
     except (OSError, csv.Error, ValueError, ArithmeticError, KeyError, AttributeError, TypeError, RecursionError) as exc:
         print(str(exc) if isinstance(exc, InvalidPair) else "Check the CSV, task count and report.", file=sys.stderr)
