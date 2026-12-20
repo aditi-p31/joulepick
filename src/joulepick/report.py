@@ -1,8 +1,11 @@
 """Print and write the results of a run."""
 import csv
+import hashlib
 import json
 import math
 import os
+from pathlib import Path
+import tempfile
 
 from . import analyze as A
 
@@ -30,6 +33,15 @@ def fmt_j(x):
 
 def gb(x):
     return "-" if x is None else (f"{x:.3f}" if x < 1 else f"{x:.1f}")
+
+
+def budget_text(value):
+    """Keep distinct user thresholds distinct, even when they differ past six significant digits."""
+    return str(value).removesuffix(".0")
+
+
+def byte_count(value):
+    return str(value) if type(value) is int and value > 0 else "-"
 
 
 def table(rows, header):
@@ -61,10 +73,11 @@ def text_report(res):
             sp = files[f].get("pass_spread")
             row.append("-" if sp is None else f"{100 * sp:.1f}%")
         row.append("yes" if f in res["frontier"] else "")
+        row.extend(byte_count(files[f].get(k)) for k in ("size_bytes", "size_loaded"))
         rows.append(row)
     head = ["file", "listed GB", "solved", "pass %", "J/solve", f"vs {ref}", "95% CI"]
     head += ["pass spread"] if many else []
-    head += ["frontier"]
+    head += ["frontier", "file bytes", "loaded bytes"]
     idle_txt = (f"idle baseline {res['idle_pooled_w']:.2f} W subtracted (one baseline for all files, as in the paper)"
                 if res["idle_mode"] == "pooled" else "each file's own idle baseline subtracted (--idle block)")
     out = ["joulepick: energy per solved task", "",
@@ -83,22 +96,23 @@ def text_report(res):
         out.append(f"Screening run on {sset.get('n_tasks')} tasks: treat the picks as provisional and confirm "
                    "the top files with --suite full.")
     out += ["", table(rows, head), "",
-            "Pick per listed-size budget. The pick is the file that solves the most tasks among the files",
-            "that fit; energy per solved task only breaks ties.", ""]
+            "Pick per listed-size budget. Rank by solves, then lower energy per solve.",
+            "Rounded decimal GB can hide extra file bytes. Check disk and memory limits separately.",
+            "Loaded bytes are Ollama's pass 1 snapshot. Peak memory is unknown. A dash means unavailable.", ""]
     prow, extra = [], []
     for r in res["picks"]:
         if not r["pick"]:
-            prow.append([f"{r['budget_gb']:g} GB", "no file fits", "", "", "", "", "", ""])
+            prow.append([f"{budget_text(r['budget_gb'])} GB", "no file fits", "", "", "", "", "", ""])
             continue
         sp = s[r["pick"]]
-        prow.append([f"{r['budget_gb']:g} GB", r["pick"], f"{sp['solves']}", fmt_j(sp["jps"]), r["runner_up"] or "-",
+        prow.append([f"{budget_text(r['budget_gb'])} GB", r["pick"], f"{sp['solves']}", fmt_j(sp["jps"]), r["runner_up"] or "-",
                      fmt_p(r["p_raw"]), fmt_p(r["p_holm_all_pairs"]), r["label"]])
         if r.get("not_valid_because"):
-            extra.append(f"At {r['budget_gb']:g} GB the label is withheld because of: "
+            extra.append(f"At {budget_text(r['budget_gb'])} GB the label is withheld because of: "
                          + ", ".join(r["not_valid_because"]) + " (see Flags and Excluded).")
         n = r.get("energy_note")
         if n:
-            extra.append(f"At {r['budget_gb']:g} GB, {r['pick']} and {n['file']} are not separable on solves "
+            extra.append(f"At {budget_text(r['budget_gb'])} GB, {r['pick']} and {n['file']} are not separable on solves "
                          f"(Holm p {fmt_p(n['p_holm'])}); {n['file']} uses {100 * n['saving']:.0f}% less energy "
                          "per solved task.")
     out.append(table(prow, ["budget", "pick", "solved", "J/solve", "runner-up", "McNemar p", "Holm p", "evidence"]))
@@ -107,7 +121,7 @@ def text_report(res):
     sens = res.get("idle_sensitivity") or {}
     other = sens.get("other_rule")
     for c in sens.get("changed", []):
-        out.append(f"The pick at {c['budget_gb']:g} GB depends on the idle rule: {c[res['idle_mode']] or 'none'} with "
+        out.append(f"The pick at {budget_text(c['budget_gb'])} GB depends on the idle rule: {c[res['idle_mode']] or 'none'} with "
                    f"this rule, {c[other] or 'none'} with --idle {other}"
                    + (" (that rule also leaves out other files)." if sens.get("exclusions_differ") else "."))
     if other and "error" not in sens:
@@ -164,10 +178,33 @@ def json_safe(x):
     return x
 
 
-def write_all(run_dir, reference=None, budgets=None, rule=None, idle_mode=None):
+def write_fresh(run_dir, attempt, **options):
+    """Create one private, complete export without changing the measurement folder."""
+    source, target = Path(run_dir).resolve(), Path(attempt)
+    if source == target.resolve() or source in target.resolve().parents:
+        raise ValueError("choose an output outside the run folder")
+    target.mkdir(mode=0o700)
+    names = ("per_task_energy.csv", "per_file_summary.csv", "picks.csv", "report.md", "result.json")
+    with tempfile.TemporaryDirectory(dir=target) as tmp:
+        stage = Path(tmp) / "pending"
+        write_all(run_dir, output_dir=stage, **options)
+        sums = stage / "SHA256SUMS"
+        with sums.open("w", encoding="ascii", newline="\n") as manifest:
+            for name in names:
+                digest = hashlib.sha256()
+                with (stage / name).open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                manifest.write(f"{digest.hexdigest()}  {name}\n")
+        receipt = hashlib.sha256(sums.read_bytes()).hexdigest()
+        stage.rename(target / "results")
+    return receipt
+
+
+def write_all(run_dir, reference=None, budgets=None, rule=None, idle_mode=None, *, output_dir=None):
     res = A.analyze(run_dir, reference=reference, budgets=budgets or A.S.DEFAULT_BUDGETS_GB, rule=rule,
                     idle_mode=idle_mode)
-    out = os.path.join(run_dir, "results")
+    out = output_dir if output_dir is not None else os.path.join(run_dir, "results")
     os.makedirs(out, exist_ok=True)
     src, scope = res["session"].get("sampler", {}).get("source"), scope_of(res)
     with open(os.path.join(out, "per_task_energy.csv"), "w", newline="") as f:
@@ -209,5 +246,6 @@ def write_all(run_dir, reference=None, budgets=None, rule=None, idle_mode=None):
         "pick_rule": "most tasks solved among files whose listed size fits the budget; J/solve breaks ties"}
     with open(os.path.join(out, "result.json"), "w") as f:
         json.dump(json_safe(dict(slim, notes_text=meta)), f, indent=1, default=str, allow_nan=False)
-    print(txt)
+    if output_dir is None:
+        print(txt)
     return res

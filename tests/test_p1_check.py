@@ -60,6 +60,14 @@ class SmallLevel2(unittest.TestCase):
         self.assertTrue(ok, info)
         self.assertEqual(info, {"n": 2, "max_abs_diff_j": 0.0, "idle_w": 1.0, "missing": []})
 
+    def test_literal_directory_name_does_not_read_a_different_panel(self):
+        folder = self.root / "panel[1]"
+        folder.mkdir()
+        for p in (self.idle, self.metrics, self.power):
+            p.rename(folder / p.name)
+        self.root = folder
+        self.assertTrue(self.check()[0])
+
     def test_duplicate_file_task_cannot_replace_a_missing_task(self):
         self.write(self.metrics, self.rows[:1])
         split = self.root / "metrics"

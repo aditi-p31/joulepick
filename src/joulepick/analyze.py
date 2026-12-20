@@ -9,6 +9,7 @@ Three kinds of finding come out of the checks:
             label "not valid: see flags".
   note      context for reading the numbers (decode speed changes, truncation, few solves, noisy idle, memory pressure).
 """
+from collections import Counter
 import glob
 import json
 import math
@@ -125,13 +126,75 @@ def block_metrics(bdir, slug_, datasets):
     return mets
 
 
-def block_verdicts(bdir, slug_, datasets):
+def _verdict_fields(items):
+    row = dict(items)
+    if len(row) != len(items):
+        raise ValueError("repeated field in verdict")
+    return row
+
+
+def _invalid_constant(value):
+    raise ValueError("invalid JSON number")
+
+
+def read_verdicts(path, *, warnings=None):
+    """Read completed grading rows without concealing damage after a resumed write."""
+    if not os.path.exists(path):
+        return []
+    rows = []
+    malformed = invalid = 0
+    # Preserve universal newlines, and isolate a bad UTF-8 byte to its own record.
+    with open(path, encoding="utf-8", errors="surrogateescape") as stream:
+        for line in stream:
+            if not line.strip(" \t\r\n"):
+                continue
+            try:
+                if re.search(r"[\udc80-\udcff]", line):
+                    raise ValueError("invalid UTF-8")
+                row = json.loads(line, object_pairs_hook=_verdict_fields, parse_constant=_invalid_constant)
+            except (ValueError, RecursionError):
+                malformed += 1
+                continue
+            task = row.get("task_id") if isinstance(row, dict) else None
+            if not isinstance(task, str) or not task.strip():
+                invalid += 1
+                continue
+            rows.append(row)
+    if warnings is not None:
+        if malformed:
+            warnings.append(f"malformed grading lines: {malformed} (check the original .serial.jsonl)")
+        if invalid:
+            warnings.append(f"{invalid} scoring records with invalid task IDs")
+    return rows
+
+
+def block_verdicts(bdir, slug_, datasets, *, warnings=None):
+    """Keep historical last-row totals, but flag ambiguous verdicts before overwriting."""
     out = {}
+    invalid = duplicates = 0
     for ds in datasets:
         p = os.path.join(bdir, f"{slug_}.{ds}.serial.jsonl")
-        for v in (E.read_jsonl(p) if os.path.exists(p) else []):
-            out[(ds, v["task_id"])] = v
+        for v in read_verdicts(p, warnings=warnings):
+            task = v["task_id"]
+            # Older rows can omit dataset. An explicit conflict is never safe.
+            if v.get("dataset", ds) != ds:
+                invalid += 1
+            if (ds, task) in out:
+                duplicates += 1
+            out[(ds, task)] = v
+    if warnings is not None:
+        if invalid:
+            warnings.append(f"{invalid} scoring records with conflicting datasets")
+        if duplicates:
+            warnings.append(f"{duplicates} duplicate scoring records (last verdict shown)")
     return out
+
+
+def _complete_verdict(v):
+    """A present row alone cannot establish a successful grading attempt."""
+    states = v.get("base_status"), v.get("plus_status")
+    return (v.get("error") is None and all(s in ("pass", "fail", "timeout") for s in states)
+            and v.get("pass") is (states == ("pass", "pass")))
 
 
 def block_answers(bdir, slug_, datasets):
@@ -163,6 +226,48 @@ def _load(b, kind, scope):
         d["counter"], d["temps"] = load_counter(pp)
         d["idle_w"] = block_idle(b, kind, counter=d["counter"])
     return d
+
+
+def _check_passes(loaded, session):
+    """Reject ambiguous passes before pooling idle windows or averaging task energy."""
+    planned = session.get("repeats")
+    if "repeats" in session and (type(planned) is not int or planned < 1):
+        raise SystemExit("session.json needs a positive integer repeat count")
+    settings = session.get("settings") or {}
+    counts = Counter((d["block"]["tag"], d["block"]["pass"]) for d in loaded)
+    expected_ids = None
+    first_tasks = {}
+    for d in loaded:
+        b, mets = d["block"], d["mets"]
+        tag, number = b["tag"], b["pass"]
+        issues = d["problems"] = []
+        if counts[tag, number] != 1 or (planned is not None and number > planned):
+            issues.append("duplicate or unplanned pass number")
+        # A legacy single-pass resume can change the active model list.
+        # Validate setup IDs when combining multiple passes of the same file.
+        if "measurement_id" in b and (number > 1 or (planned or 1) > 1):
+            if expected_ids is None:
+                from .repeats import measurement_id
+                try:
+                    # Older setup IDs did not bind the server address.
+                    expected_ids = (measurement_id(session), measurement_id(session, include_host=False))
+                except KeyError:
+                    expected_ids = ()
+            if b["measurement_id"] not in expected_ids:
+                issues.append("measurement setup does not match session.json")
+        if any("n_tasks" in record and (type(record["n_tasks"]) is not int
+                                       or record["n_tasks"] != len(mets)) for record in (settings, b)):
+            issues.append("metric rows do not match the planned task count")
+        keys = [(m.get("dataset"), m.get("task_id")) for m in mets]
+        # Energy is indexed by task ID, while the grades also include the dataset.
+        if (not all(isinstance(k, str) and k.strip() for pair in keys for k in pair)
+                or len({tid for _, tid in keys}) != len(keys)
+                or {ds for ds, _ in keys} != set(b["datasets"])):
+            issues.append("missing, duplicate or inconsistent task identities")
+        elif number == 1:
+            first_tasks[tag] = set(keys)
+        elif set(keys) != first_tasks.get(tag):
+            issues.append("task identities differ from pass 1")
 
 
 def _problems(d, kind, interval_s=None):
@@ -362,9 +467,11 @@ def analyze(run_dir, reference=None, budgets=S.DEFAULT_BUDGETS_GB, rule=None, sc
     notes = []
 
     blocks = []
-    for bj in sorted(glob.glob(os.path.join(run_dir, "blocks", "*", "block.json"))):
+    invalid_numbers = set()
+    # Brackets in a run name are literal, even when another run would match the pattern.
+    for bj in sorted(glob.glob(os.path.join(glob.escape(os.fspath(run_dir)), "blocks", "*", "block.json"))):
         b = read_json(bj)
-        if not b or not b.get("complete"):
+        if not b or b.get("complete") is not True:
             continue
         b["dir"] = os.path.dirname(bj)
         b.setdefault("pass", 1)
@@ -376,6 +483,9 @@ def analyze(run_dir, reference=None, budgets=S.DEFAULT_BUDGETS_GB, rule=None, sc
             notes.append(f"{b['tag']} pass {b['pass']}: measured from an older copy of the file (digest changed); "
                          "left out until it is measured again")
             continue
+        if type(b["pass"]) is not int or b["pass"] < 1:
+            invalid_numbers.add(b["tag"])
+            continue
         blocks.append(b)
     if not blocks:
         raise SystemExit(f"no complete blocks in {run_dir}")
@@ -383,17 +493,30 @@ def analyze(run_dir, reference=None, budgets=S.DEFAULT_BUDGETS_GB, rule=None, sc
     blocks.sort(key=lambda b: (order.get(b["tag"], 1e9), b["tag"], b["pass"]))
     loaded = [_load(b, kind, scope) for b in blocks]
 
+    _check_passes(loaded, session)
+    for d in loaded:
+        if not d["problems"]:
+            d["problems"] = _problems(d, kind, interval_s)
+    usable = [d for d in loaded if not d["problems"]]
+
+    if not usable:
+        reason = "no file has usable energy data"
+        if not any(math.isfinite(d["idle_w"]) for d in loaded):
+            reason += ". The idle baseline cannot be measured. Check the idle windows and run `joulepick doctor`"
+        raise SystemExit(reason + ":\n" + "\n".join(
+            f"  {d['block']['tag']} pass {d['block']['pass']}: {'; '.join(d['problems'])}" for d in loaded))
+
     # ---- idle baseline
     if kind == "power":
-        pool = [w for d in loaded for w in d["idle"]]
+        pool = [w for d in usable for w in d["idle"]]
         pooled = st.median(pool) if pool else float("nan")
     else:
-        fin = [d["idle_w"] for d in loaded if math.isfinite(d["idle_w"])]
+        fin = [d["idle_w"] for d in usable if math.isfinite(d["idle_w"])]
         pooled = st.median(fin) if fin else float("nan")
     if not math.isfinite(pooled):
         raise SystemExit("no idle samples in any file's idle window, so the idle baseline cannot be measured. "
                          "The energy log is probably empty or unreadable: check `joulepick doctor`.")
-    finite = [d["idle_w"] for d in loaded if math.isfinite(d["idle_w"])]
+    finite = [d["idle_w"] for d in usable if math.isfinite(d["idle_w"])]
     if len(finite) >= 2 and pooled > 0 and (max(finite) - min(finite)) / pooled > IDLE_SPREAD_NOTE:
         notes.append(f"idle power varied from {min(finite):.2f} to {max(finite):.2f} W across files")
 
@@ -402,7 +525,6 @@ def analyze(run_dir, reference=None, budgets=S.DEFAULT_BUDGETS_GB, rule=None, sc
     for d in loaded:
         b = d["block"]
         idle_w = pooled if idle_mode == "pooled" else d["idle_w"]
-        d["problems"] = _problems(d, kind, interval_s)
         if idle_mode == "block" and not math.isfinite(idle_w):
             d["problems"].append("no idle baseline of its own (--idle block)")
         d["idle_used"] = idle_w
@@ -432,6 +554,10 @@ def analyze(run_dir, reference=None, budgets=S.DEFAULT_BUDGETS_GB, rule=None, sc
         if first["problems"]:
             exclude(tag, first["problems"], b)
             continue
+        planned = session.get("repeats") or max(d["block"]["pass"] for d in ds_)
+        passes_complete = not bad and tag not in invalid_numbers and len(good) == planned
+        if not passes_complete:
+            warn.append(f"incomplete measurement: {len(good)} of {planned} planned passes usable")
         for d in bad:
             info.append(f"pass {d['block']['pass']} left out: {'; '.join(d['problems'])}")
         if kind == "counter" and b.get("size_vram") is not None and b.get("size_loaded") \
@@ -445,15 +571,20 @@ def analyze(run_dir, reference=None, budgets=S.DEFAULT_BUDGETS_GB, rule=None, sc
         for d in good:
             warn += [f"pass {d['block']['pass']}: {x}" for x in _stalls(d, kind, interval_s)]
 
-        verd = block_verdicts(b["dir"], b["slug"], b["datasets"])
+        grade_warnings = []
+        verd = block_verdicts(b["dir"], b["slug"], b["datasets"], warnings=grade_warnings)
+        unexpected = verd.keys() - {(m["dataset"], m["task_id"]) for m in mets}
+        if unexpected:
+            grade_warnings.append(f"{len(unexpected)} verdicts outside measured tasks")
+        warn.extend(grade_warnings)
         # ---- warnings (withhold a label)
         missing = [m["task_id"] for m in mets if (m["dataset"], m["task_id"]) not in verd]
         if missing:
             warn.append(f"{len(missing)} tasks not scored")
-        errs = sum(1 for v in verd.values() if v.get("base_status") == "error")
+        errs = sum(1 for v in verd.values() if not _complete_verdict(v))
         if errs:
-            warn.append(f"scoring failed on {errs} answers (counted as unsolved)")
-        solves_doubtful = bool(missing or errs)
+            warn.append(f"{errs} failed, incomplete or inconsistent scoring records")
+        solves_doubtful = bool(missing or errs or grade_warnings)
         for d in good:
             rel = [(m["task_id"], (m.get("load_duration_ns") or 0) / 1e9) for m in d["mets"]
                    if (m.get("load_duration_ns") or 0) / 1e9 > RELOAD_S]
@@ -533,16 +664,24 @@ def analyze(run_dir, reference=None, budgets=S.DEFAULT_BUDGETS_GB, rule=None, sc
                       "pass_spread": ((max(pass_jps) - min(pass_jps)) / st.fmean(pass_jps)
                                       if len(pass_jps) > 1 and all(math.isfinite(x) for x in pass_jps)
                                       and st.fmean(pass_jps) > 0 else None),
-                      "solves_doubtful": solves_doubtful,
+                      "solves_doubtful": solves_doubtful, "passes_complete": passes_complete,
                       "temp_c": temps, "size_vram": b.get("size_vram"), "size_loaded": b.get("size_loaded")}
         for ds in b["datasets"]:
-            ds_rows.append(dataset_row(tag, b["slug"], ds, rows, size_b, quant, b))
+            row = dataset_row(tag, b["slug"], ds, rows, size_b, quant, b)
+            row["complete"] = passes_complete and not solves_doubtful
+            ds_rows.append(row)
 
     for tag in [t for t in order_list if t not in files and t not in excluded]:
         exclude(tag, ["not measured yet (no complete block)" if tag not in by_tag else "not analysed"])
     if not files:
         raise SystemExit("no file has usable energy data:\n" + "\n".join(f"  {t}: {'; '.join(r)}"
                                                                        for t, r in excluded.items()))
+
+    # A task never attempted by the other file is not a paired failure.
+    panel = next(iter(per_task.values())).keys()
+    if any(rows.keys() != panel for rows in per_task.values()):
+        raise SystemExit("cannot compare files that did not measure the same tasks. "
+                         "Check pass 1 dataset and task IDs in the original logs.")
 
     summary = S.summarize({f: {k: {"j": v["j"], "solved": v["solved"]} for k, v in r.items()}
                            for f, r in per_task.items()})
@@ -568,23 +707,33 @@ def analyze(run_dir, reference=None, budgets=S.DEFAULT_BUDGETS_GB, rule=None, sc
             pairs.append(((tags[i], tags[j]), S.mcnemar_p(len(a - c), len(c - a))))
     hp = S.holm(pairs)
     hget = lambda x, y: hp.get((x, y), hp.get((y, x)))  # noqa: E731
+    # The adjustment depends on every measured pair, even outside the listed budget.
+    doubtful = [t for t in tags if files[t]["solves_doubtful"]]
+    if doubtful and any(r["runner_up"] for r in pk):
+        notes.append("Holm comparisons withheld. All files in the analysis contribute, "
+                     "including files above the budget with doubtful grades.")
     for r in pk:
         if r["runner_up"]:
-            r["p_holm_all_pairs"] = hget(r["pick"], r["runner_up"])
+            r["p_holm_all_pairs"] = None if doubtful else hget(r["pick"], r["runner_up"])
             sig = r["p_holm_all_pairs"] is not None and r["p_holm_all_pairs"] < 0.05 and r["pick_only"] > r["runner_only"]
             r["label"] = "significant lead" if sig else "lead unresolved"
         else:
             r["p_holm_all_pairs"], r["label"] = None, ("only file that fits" if r["pick"] else "no file fits")
         r["pick_on_frontier"] = r["pick"] in fr if r["pick"] else None
-        r["energy_note"] = S.energy_note(r, summary, sizes, hget) if r["label"] == "lead unresolved" else None
+        r["energy_note"] = (S.energy_note(r, summary, sizes, hget)
+                            if not doubtful and r["label"] == "lead unresolved" else None)
         fits = lambda size: size is not None and size <= r["budget_gb"] + 1e-9  # noqa: E731
         why = [f for f in (r["pick"], r["runner_up"]) if f and files[f]["warnings"]]
         why += [t for t, z in excl_size.items() if fits(z)]                   # a left-out file might be the pick
-        why += [f for f in summary if fits(sizes[f]) and files[f]["solves_doubtful"] and f not in why]
+        why += [f for f in doubtful if f not in why and (r["runner_up"] or fits(sizes[f]))]
+        why += [f for f in summary if fits(sizes[f]) and not files[f]["passes_complete"] and f not in why]
         r["not_valid_because"] = why
         if why:
             r["label"] = "not valid: see flags"
             r["energy_note"] = None
+        elif r["pick"] and not summary[r["pick"]]["solves"]:
+            # Preserve the descriptive order while marking an unusable first place.
+            r["label"] = "withheld (zero solves)"
 
     res = {"scoring_mode": "legacy-first-pass", "run_dir": run_dir, "session": session, "kind": kind, "rule": rule, "scope": scope,
            "idle_mode": idle_mode, "idle_pooled_w": pooled, "files": files, "excluded": excluded,

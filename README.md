@@ -8,13 +8,133 @@ It runs Ollama models on a Mac with Apple Silicon or on Linux with an NVIDIA GPU
 
 The method comes from the paper "Choosing Quantized Code LLMs by File Size and Energy per Solved Task" (Patodiya, [arXiv:2611.17605](https://arxiv.org/abs/2611.17605)), which joulepick's messages call P1.
 
+## Compare two files from a saved CSV
+
+From this source checkout with Python 3.9 or newer, try the paper's data. The command uses only the standard library and JoulePick's local source. No installation, model, scoring or upload is needed.
+
+```sh
+python3 -ISB examples/paired_csv.py src/joulepick/data/p1_per_task_energy.csv 3b_q4_K_M 7b_q2_K 542
+```
+
+The two files solve 366 and 363 tasks. The difference of three hides 48 tasks solved only by A and 45 only by B. B uses about 2.03 times as many joules per solve on this workload, including energy spent on failures.
+
+### Export a saved run for review
+
+Use this source preview (`0.1.1.dev9`) with a finished, immutable copy of a run graded on pass 1. For deferred scoring follow the [repeat workflow](docs/repeats.md). Keep paths, exports and logs private. A normal in-place `report` can leave previous or partly replaced files after a failure. Earlier versions could also interpret brackets in a run name as a pattern and read a neighboring folder. Regenerate from the original logs.
+
+From the trusted checkout, set `RUN` to the run folder and `ATTEMPT` to a **new** directory name in an existing private workspace outside the run. Use a unique name for every retry. On macOS run the following in a POSIX shell. On Linux use `sha256sum -c SHA256SUMS` for the last command.
+
+```sh
+(
+  umask 077
+  PYTHONPATH=src python3 -BS -m joulepick report "${RUN:?}" --fresh-output "${ATTEMPT:?}" || exit 2
+  cd "$ATTEMPT/results" || exit 2
+  shasum -a 256 -c SHA256SUMS
+)
+```
+
+Stop on any failure. Expect one JSON receipt with `status` equal to `exported`, followed by five successful file checks. For a handoff keep the receipt from this invocation separately. Match the SHA-256 of the received `SHA256SUMS` to `sha256sums_sha256` in that trusted receipt before checking the files. Checksums detect file changes. They cannot verify which run the operator selected or whether its inputs changed during analysis.
+
+**Exported means the files are complete.** Read `report.md` for excluded files and invalid results. A completed export can still withhold a pick. For private comparisons keep the files local. Use only the nine-column CSV and matching JSON from this attempt. Substitute the exact two `config` names and planned number of tasks per file.
+
+```sh
+python3 -ISB examples/paired_csv.py "$ATTEMPT/results/per_task_energy.csv" \
+  "$CONFIG_A" "$CONFIG_B" "$TASKS" --result "$ATTEMPT/results/result.json"
+```
+
+The example checks paired dataset and task IDs, unique rows, binary grades and nonnegative decimal energies with positive totals. Zero solves gives a null cost per solve. With `--result`, it checks the reported meter settings, task and solve counts, energy totals and completed passes. It stops on scoring gaps and file warnings.
+
+For every budget listing these two configs as pick and runner-up, the example also checks how many tasks each solved alone. It uses the report's roles even if the command lists the configs in reverse. `paired_counts_checked` is false for CSV alone, older reports without picks, or pairs never compared in a budget. In those cases the exclusive counts come from the CSV alone. Matching aggregates cannot prove the files belong together or recover individual passes.
+
+**The CSV can encode a missing grade or a scorer error as a failed task.** If you have only a nine-column CSV, explicitly replace `--result PATH` with `--csv-only` to describe the recorded values. This mode and the five-column study example report `score_coverage` as `unknown_csv_only`. Exit 0 means the descriptive comparison ran. Exit 2 means the pair could not be read or validated. Keep inputs and shell history private. Output omits identifiers but small totals can be sensitive.
+
+### Find the lost task privately
+
+Equal totals can hide a loss on a required task. Suppose both files solve three of four support cases. B uses 20 simulated joules per solve and A uses 33.33. If B gains delivery but loses locked accounts, a requirement to solve locked accounts rules B out.
+
+First verify the files against the collector's trusted receipt and keep them unchanged. Rerun the paired example in a private terminal with `--locations` **after** `--result PATH`. The CSV alone cannot establish scoring coverage.
+
+~~~sh
+python3 -ISB examples/paired_csv.py "$ATTEMPT/results/per_task_energy.csv" \
+  "$CONFIG_A" "$CONFIG_B" "$TASKS" --result "$ATTEMPT/results/result.json" --locations
+~~~
+
+In `private_csv_lines`, each pair gives the original CSV line for A and then B. The header is line 1. For example, `"only_a_solved": [[3, 7]]` means that A solved the task on line 3 and B missed that same task on line 7. Read both rows, match the dataset and task ID to your planned list and inspect the original verdicts. Check `only_b_solved` for gains. Keep these positions out of shared logs. Check tasks missed by both separately. These are first-pass grades. A change in a later pass requires the repeat workflow.
+
+### Check the measurement source
+
+Use the original nine-column CSV and report together. Check `session.sampler.source` against `energy_source`, both JSON kind fields against the second column below, and CSV `energy_scope` against the third.
+
+| Source | `kind` and `session.sampler.kind` | CSV scope |
+|---|---|---|
+| `macmon` | `power` | Normally `rails`. For another analysis scope, match `gpu_mem`, `gpu` or `system` exactly. |
+| `nvml` | `counter` | `gpu_board` |
+| `mock` | `power` | `simulated` |
+| `mockctr` | `counter` | `simulated` |
+
+For example, an NVML report can have top-level `scope` set to the analysis default `rails`. Its actual CSV rows end in `nvml,gpu_board,dt,pooled` when the selected rule is `dt` and idle mode is `pooled`. `session.sampler.scope` is descriptive text. GPU board energy excludes host CPU energy. Preserve the recorded rule and idle mode. Do not edit fields to make files agree.
+
+JoulePick 0.1.0 can write `mock` with kind `counter` in a simulated counter run. The pair reader stops on that conflict. Keep the old logs and use a new output directory for a new simulation with a corrected build. Never present simulated results as hardware measurements.
+
+Review duplicate verdicts, contradictory dataset labels and grades outside measured tasks. For duplicate grades the preview displays the last row for historical consistency. Resolve the underlying records before relying on those totals. A CSV and an old report cannot recover discarded verdicts.
+
+The preview also checks whether each file completed its planned passes with the same measured tasks. Before comparing files it also requires matching dataset and task IDs across files. A partial repeat can reverse a ranking. The report leaves out unusable passes and flags affected budgets. It excludes a file if pass 1 is unusable. Check `files.<tag>.passes_complete` in `result.json` and the `complete` column in `per_file_summary.csv`. The latter also requires reliable pass 1 grades. Neither establishes repeat correctness. Use the repeat workflow below to check answers across passes. Historical runs without a repeat count or setup IDs cannot establish that all planned measurements came from the same setup.
+
+After an interrupted run, inspect any **malformed grading lines** warning. A resume can append a new verdict after an incomplete line. Even with all task counts present, that earlier line can hide conflicting evidence. The preview ignores unreadable rows when calculating totals and withholds valid labels for affected budgets. Keep the original logs and verify the grades against a trusted copy before deciding. A complete final verdict without a trailing newline remains readable.
+
+The Holm adjustment uses every pair of files in the analysis, including files larger than the current budget. Doubtful grades in any of them withhold the adjusted value, evidence label and energy advice for comparisons with a runner-up. The raw pair statistic and rankings remain for diagnosis. A budget with only one eligible file still uses its own eligibility checks. The paired CSV example only describes the selected two files. Matching their counts cannot validate the whole comparison.
+
+### Keep CI logs private
+
+The fresh export prints a receipt on success. On failure, diagnostics can contain a run path, model names or the requested reference. An ordinary in-place report can also print session warnings. Use a trusted runner, disable command echo before setting private variables and exclude the workspace from automatic artifact collection. Command arguments can still be visible to other users of the host.
+
+For a local two-file check, set `RUN`, `CONFIG_A`, `CONFIG_B` and `TASKS` as above. Set `PRIVATE_JOB` to a **new absolute directory name** under a private parent outside the run. From this checkout use the following macOS example. On Linux replace `shasum -a 256` with `sha256sum`.
+
+~~~sh
+(
+  set +x
+  umask 077
+  case "${PRIVATE_JOB-}" in /*) ;; *) exit 2 ;; esac
+  mkdir "$PRIVATE_JOB" || exit 2
+  exec >"$PRIVATE_JOB/checks.log" 2>"$PRIVATE_JOB/diagnostics.log"
+  out="$PRIVATE_JOB/export"
+  PYTHONPATH=src python3 -BS -m joulepick report "${RUN:?}" --fresh-output "$out" \
+    >"$PRIVATE_JOB/receipt.json" || exit 2
+  (cd "$out/results" && shasum -a 256 -c SHA256SUMS) || exit 2
+  python3 -ISB examples/paired_csv.py "$out/results/per_task_energy.csv" \
+    "${CONFIG_A:?}" "${CONFIG_B:?}" "${TASKS:?}" --result "$out/results/result.json" \
+    >"$PRIVATE_JOB/pair.json" || exit 2
+) 2>/dev/null
+~~~
+
+The job emits no report to the shared log. Hold on any nonzero exit. Review `diagnostics.log` and `checks.log` privately. If setup failed before logging, check that the parent is writable and the job name unused. Retry in a new directory. Never infer success from the presence of a receipt or a file.
+
+Exit 0 means the selected pair was checked. Read `export/results/report.md` privately for warnings and exclusions across all models. The task CSV includes model names and task IDs. The JSON can include paths, server addresses, digests and machine details. For an approved summary, review only the necessary totals in `pair.json` and preserve the simulated meter, grading and scope caveats. Even aggregate numbers can identify small workloads.
+
 ## Try the repeat comparison offline
 
-The repeat commands are available in this source preview. The published 0.1.0 package predates them. For the CLI, install this checkout in a fresh virtual environment with `python3 -m pip install .` and check `joulepick --version` for `0.1.1.dev2`. The offline example works directly from the source tree.
+The published 0.1.0 package supports `joulepick p1-check`. The repeat commands require this source preview. To check a saved run without installing dependencies, run the following from the trusted checkout in a POSIX shell. The first line should print `joulepick 0.1.1.dev9`.
+
+```sh
+PYTHONPATH=src python3 -BS -m joulepick --version
+PYTHONPATH=src python3 -BS -m joulepick repeat-check /path/to/run
+```
+
+For the preview CLI, install the checkout in a fresh virtual environment with `python3 -m pip install .`. The example scripts stay in the source tree. The regular install instructions below select the published package.
 
 Run `python3 examples/repeat_demo.py` from this checkout with Python 3.9+. Two synthetic files swap places on a second pass. See which tasks changed, total joules per successful attempt, and why the tool withholds a recommendation. This example uses only the standard library and precomputed outcomes.
 
 Before scoring, run `joulepick repeat-check RUN_DIR` to count distinct answers and see whether the measurements rule out a recommendation. Use `repeat-report --require-recommendation` in a job that needs an actionable result at every requested size. The [repeat guide](docs/repeats.md) explains the exit codes and how to measure with `--defer-scoring` to keep generated code execution off the measurement machine.
+
+### Which output can a job use?
+
+| Output | Meaning |
+|---|---|
+| `picks.csv` or `result.json` from `report` | `pick` is first by the historical rule. It can name a file with zero solves and an empty `not_valid_because` list. Parse CSV `pick_solved` as a count. The string `"0"` is nonempty. |
+| Paired CSV example | Exit 0 means a descriptive comparison ran. Check the numeric solve counts and missing costs. A pair can pass these checks with zero solves. |
+| `repeat-report` | Use the [private job](docs/repeats.md#run-a-private-review-job) with complete measurements and trusted verdicts. Require success for every requested budget and read `recommendation`. Never substitute a pick or `observed_leader` for a null result. |
+
+If you have only historical exports, keep the comparison descriptive. A significant lead on pass 1 can reverse on a later pass.
 
 ## Why count energy per solved task
 
@@ -36,6 +156,20 @@ For each size budget (by default 0.5, 1, 2, 4 and 8 GB, as `ollama list` shows f
 - a label. "Significant lead" means the pick still beats the runner-up after the correction. "Lead unresolved" does not mean the two files are equal; when a cheaper file that fits cannot be told apart on solves, the report names it and says how much energy it saves.
 
 It also writes CSV files with the same columns as the paper's public dataset, so your numbers line up with the paper's.
+
+### Check a hard disk or memory limit
+
+Use `--budgets 5.9,6.4` for two **listed file sizes** in decimal GB. The paper's rule uses the rounded size shown by `ollama list`. A ranking cannot establish deployment fit. Check the byte columns in the standard report or look under `files` in `result.json`.
+
+| Check | What to compare |
+|---|---|
+| Storage | Compare `size_bytes` with available disk bytes. Allow space for other files and runtime data. |
+| Memory | `size_loaded` is Ollama's snapshot after loading the model on pass 1. Check peak RAM and GPU memory separately at your intended context length and concurrency. A missing count leaves fit unknown. |
+| Quality | Include the energy of failed attempts. If the first file solves zero tasks, withhold the decision even if it is the only listed file within budget. The report keeps the name for diagnosis. |
+
+For example, 6 GiB is 6,442,450,944 bytes. A file of 6,449,000,000 bytes lists as 6.4 GB and qualifies at `--budgets 6.4`. It exceeds 6 GiB of disk space by 6,549,056 bytes. A 7 GiB loaded snapshot would independently exceed a 6 GiB memory allowance by 1 GiB. Even a snapshot exactly at the limit leaves no headroom.
+
+Use a single list of distinct positive finite numbers. Earlier releases can silently use defaults for an empty string or accept an unintended list. Compare exact `budget_gb` values in `picks.csv` with your requested limits. Older text reports can display distinct budgets identically. The paired CSV example checks task outcomes and energy, with no capacity check.
 
 ## Install
 

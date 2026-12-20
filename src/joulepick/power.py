@@ -252,7 +252,7 @@ class MockSampler:
         return True
 
     def describe(self):
-        return {"source": "mock", "idle_w": self.idle_w, "interval_ms": int(self.interval_s * 1000),
+        return {"source": self.name, "idle_w": self.idle_w, "interval_ms": int(self.interval_s * 1000),
                 "scope": "simulated"}
 
     def start(self, path):

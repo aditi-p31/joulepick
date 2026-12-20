@@ -331,7 +331,10 @@ def score_block(scorer, bdir):
     for ds in block["datasets"]:
         raw = os.path.join(bdir, f"{sl}.{ds}.samples.jsonl")
         out = os.path.join(bdir, f"{sl}.{ds}.serial.jsonl")
-        done = {r["task_id"] for r in read_jsonl(out)} if os.path.exists(out) else set()
+        warnings = []
+        done = {r["task_id"] for r in A.read_verdicts(out, warnings=warnings)}
+        for warning in warnings:
+            log(f"  {warning}. Check the report before relying on these grades.")
         if os.path.exists(out) and os.path.getsize(out):
             with open(out, "rb") as fh:            # a torn last line must not swallow the next verdict
                 fh.seek(-1, os.SEEK_END)
@@ -351,9 +354,9 @@ def score_block(scorer, bdir):
                          "plus_status": "error", "error": f"{type(e).__name__}: {e}"[:300]}
                 fh.write(json.dumps(v) + "\n")
                 fh.flush()
-        vs = read_jsonl(out)
+        vs = A.read_verdicts(out)
         n += len(vs)
-        n_pass += sum(1 for v in vs if v["pass"])
+        n_pass += sum(1 for v in vs if v.get("pass") is True)
     return n_pass, n
 
 

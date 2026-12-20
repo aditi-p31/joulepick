@@ -76,7 +76,9 @@ def key_of(run):
 def level2(logs, verbose=True, tol=1e-5):
     per_task, _, _ = load_bundled()
     dirs = [logs, os.path.join(logs, "power"), os.path.join(logs, "metrics")]   # Zenodo results/ or a split copy
-    find = lambda pat: sorted(p for d in dirs for p in glob.glob(os.path.join(d, pat)))  # noqa: E731
+    def find(pattern):
+        return sorted(p for d in dirs for p in glob.glob(os.path.join(glob.escape(os.fspath(d)), pattern)))
+
     idle_files = find("idle_baseline*.jsonl")
     if not idle_files:
         raise SystemExit(f"no idle_baseline*.jsonl under {logs}; point --logs at the Zenodo package's results/ folder")

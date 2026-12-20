@@ -1,24 +1,24 @@
 """joulepick command line."""
 import argparse
 import json
+import math
 import os
 import platform
 import sys
 
 from . import __version__
+from .select import DEFAULT_BUDGETS_GB
 
 
 def budgets(s):
     try:
-        return tuple(float(x) for x in s.split(",") if x.strip())
+        return tuple(float(x) for x in s.split(","))
     except ValueError:
         raise argparse.ArgumentTypeError("budgets are GB numbers separated by commas, e.g. 0.5,1,2,4,8")
 
 
-def repeat_budgets(s):
-    if any(not part.strip() for part in s.split(",")):
-        raise argparse.ArgumentTypeError("missing size budget")
-    return budgets(s)
+BUDGET_HELP = ("unique positive listed-size budgets in decimal GB, e.g. 0.5,1,2,4,8 (default). "
+               "Check exact file bytes and memory separately.")
 
 
 class RepeatOption(argparse.Action):
@@ -47,11 +47,24 @@ def cmd_run(a):
 
 def cmd_report(a):
     from .analyze import read_json
-    from .report import write_all
-    if (read_json(os.path.join(a.run_dir, "session.json")) or {}).get("defer_scoring"):
+    from .report import write_all, write_fresh
+    session = read_json(os.path.join(a.run_dir, "session.json"))
+    if a.fresh_output is not None and (not isinstance(session, dict) or not session):
+        print("Missing or unreadable session.json. Check the saved run.", file=sys.stderr)
+        return 2
+    if (session or {}).get("defer_scoring"):
         print("This run defers scoring. Use repeat-report with --verdicts after repeat-score.", file=sys.stderr)
         return 2
-    write_all(a.run_dir, reference=a.reference, budgets=a.budgets, rule=a.rule, idle_mode=a.idle)
+    options = dict(reference=a.reference, budgets=a.budgets, rule=a.rule, idle_mode=a.idle)
+    if a.fresh_output is None:
+        write_all(a.run_dir, **options)
+        return 0
+    try:
+        receipt = write_fresh(a.run_dir, a.fresh_output, **options)
+    except (OSError, ValueError):
+        print("Export failed. Check the run and use a new writable output path outside it.", file=sys.stderr)
+        return 2
+    print(json.dumps({"status": "exported", "sha256sums_sha256": receipt}))
     return 0
 
 
@@ -63,8 +76,7 @@ def cmd_repeats(a):
             print(json.dumps(result, indent=2, allow_nan=False))
             return int(bool(result["measurement_blockers"]))
         if a.cmd == "repeat-report":
-            options = {} if a.budgets is None else {"budgets": a.budgets}
-            result = repeats.report(a.run_dir, a.verdicts, **options)
+            result = repeats.report(a.run_dir, a.verdicts, budgets=a.budgets)
             print(json.dumps(result, indent=2, allow_nan=False))
             if a.require_recommendation and any(b["recommendation"] is None for b in result["budgets"]):
                 return 1
@@ -163,7 +175,7 @@ def parser():
     r.add_argument("--datasets", type=datasets, default=("humaneval", "mbpp"))
     r.add_argument("--out", default="joulepick-run", help="run folder (resumable; default ./joulepick-run)")
     r.add_argument("--reference", help="file to compare the others against (default: the first model)")
-    r.add_argument("--budgets", type=budgets, default=(0.5, 1, 2, 4, 8), help="listed-size budgets in GB")
+    r.add_argument("--budgets", action=RepeatOption, type=budgets, help=BUDGET_HELP)
     r.add_argument("--energy", choices=["auto", "macmon", "nvml"], default="auto")
     r.add_argument("--macmon", help="path to the macmon binary")
     r.add_argument("--interval-ms", type=int, help="sampling interval (default 200 for macmon, 100 for NVML)")
@@ -187,8 +199,10 @@ def parser():
 
     rp = sub.add_parser("report", help="recompute the results of a run folder")
     rp.add_argument("run_dir")
+    rp.add_argument("--fresh-output", action=RepeatOption, metavar="NEW_DIR",
+                    help="write a complete results folder under a new private directory outside the run")
     rp.add_argument("--reference")
-    rp.add_argument("--budgets", type=budgets, default=(0.5, 1, 2, 4, 8))
+    rp.add_argument("--budgets", action=RepeatOption, type=budgets, help=BUDGET_HELP)
     rp.add_argument("--rule", choices=["dt", "count"], help="default: what the run used")
     rp.add_argument("--idle", choices=["pooled", "block"], help="default: what the run used")
     rp.set_defaults(fn=cmd_report)
@@ -200,8 +214,7 @@ def parser():
     rr = sub.add_parser("repeat-report", help="compare complete passes from precomputed scores, offline")
     rr.add_argument("run_dir")
     rr.add_argument("--verdicts", action=RepeatOption, required=True, help="score bundle from repeat-score")
-    rr.add_argument("--budgets", action=RepeatOption, type=repeat_budgets,
-                    help="listed-size budgets in GB (default 0.5,1,2,4,8)")
+    rr.add_argument("--budgets", action=RepeatOption, type=budgets, help=BUDGET_HELP)
     rr.add_argument("--require-recommendation", action="store_true",
                     help="keep the report but exit 1 if any requested budget lacks a recommendation")
     rr.set_defaults(fn=cmd_repeats)
@@ -232,6 +245,12 @@ def parser():
 
 def main(argv=None):
     a = parser().parse_args(argv)
+    if a.cmd in ("run", "report", "repeat-report"):
+        if a.budgets is None:
+            a.budgets = DEFAULT_BUDGETS_GB
+        if any(not math.isfinite(b) or b <= 0 for b in a.budgets) or len(set(a.budgets)) != len(a.budgets):
+            print("--budgets requires distinct positive finite values in decimal GB.", file=sys.stderr)
+            return 2
     if getattr(a, "mock", None) and not a.models:
         a.models = []
     if a.cmd == "run":
@@ -252,6 +271,9 @@ def main(argv=None):
     try:
         return a.fn(a)
     except KeyboardInterrupt:
+        if getattr(a, "fresh_output", None) is not None:
+            print("\nExport interrupted. Ignore this attempt and retry with a new path.", file=sys.stderr)
+            return 130
         print("\nstopped. Run the same command again to continue; finished files are kept.", file=sys.stderr)
         return 130
 

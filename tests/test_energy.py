@@ -57,6 +57,15 @@ class CountRule(unittest.TestCase):
 
 
 class Counter(unittest.TestCase):
+    def test_mock_source_matches_resume_and_repeat_identity(self):
+        for cls, source, kind in ((P.MockSampler, "mock", "power"),
+                                  (P.MockCounterSampler, "mockctr", "counter")):
+            with self.subTest(source=source):
+                sampler = cls(P.Busy())
+                self.assertEqual(sampler.describe()["source"], sampler.name)
+                self.assertEqual((sampler.name, sampler.kind), (source, kind))
+                self.assertEqual(sampler.describe()["scope"], "simulated")
+
     def test_counter_interpolation_and_marginal(self):
         # 50 W from t=0 to 10, then 150 W from 10 to 20; counter sampled every 0.1 s, updated every 0.1 s
         rows, e = [], 0.0

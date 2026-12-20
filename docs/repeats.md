@@ -35,6 +35,54 @@ PYTHONPATH=src python3 -m joulepick repeat-report repeat-demo \
 
 On exit 1, read the JSON. On exit 2 there is no report. A job should stop on any unexpected status. Specify the actual budgets in one comma-separated list. The default checks 0.5, 1, 2, 4 and 8 GB, and some may fit fewer than two files. Empty entries and conflicting repeated options are errors. The opt-in flag changes only the exit status. Keep the report private because it can contain model names, task IDs and fingerprints. Never select a file solely from `observed_leader`.
 
+### Run a private review job
+
+Capture the command's exit status before parsing its JSON. In a shell pipeline a filter can return success for the last budget even when the first budget was withheld. Use one invocation for the entire planned list. Keep `BUDGETS` in the job configuration, independent of the report.
+
+From a trusted source checkout in a POSIX shell, try the synthetic example above first. Start in a private location with no existing `repeat-review` directory.
+
+```sh
+RUN=repeat-demo
+VERDICTS="$RUN/verdicts.json"
+BUDGETS=1
+PRIVATE_JOB="$PWD/repeat-review"
+```
+
+For a real run, substitute the immutable measurement folder, its trusted score file and the planned list of budgets. Choose a **new absolute** `PRIVATE_JOB` directory name under a private parent outside the run. Disable tracing before setting private values and exclude the directory from shared artifacts.
+
+~~~sh
+(
+  set +x
+  umask 077
+  case "${PRIVATE_JOB-}" in /*) ;; *) exit 2 ;; esac
+  mkdir "$PRIVATE_JOB" || exit 2
+  exec 2>"$PRIVATE_JOB/diagnostics.log"
+  report="$PRIVATE_JOB/repeat.json"
+  PYTHONPATH=src python3 -BS -m joulepick repeat-report "${RUN:?}" \
+    --verdicts "${VERDICTS:?}" --budgets "${BUDGETS:?}" --require-recommendation \
+    >"$report" || exit "$?"
+  python3 -ISB - "$report" "$BUDGETS" <<'PY' || exit 2
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as stream:
+    report = json.load(stream)
+rows = report["budgets"]
+expected = [float(value) for value in sys.argv[2].split(",")]
+if (report["schema"] != "joulepick-repeat-report-v1" or report["flags"] != []
+        or [row["budget_gb"] for row in rows] != expected):
+    raise SystemExit("Check report type, flags and planned budgets")
+for row in rows:
+    name = row["recommendation"]
+    if not name or row["withheld_because"] != [] or report["files"][name]["successes"] <= 0:
+        raise SystemExit("No usable recommendation")
+PY
+  mv "$report" "$PRIVATE_JOB/review.json" || exit 2
+) 2>/dev/null
+~~~
+
+Only after **this job exits 0**, read each `budgets[].recommendation` and its `files` entry in the new `review.json`. The example exits 1 and leaves `repeat.json` for inspection. Check `withheld_because` for each budget. Stop on every nonzero status. After an error the report can be empty or incomplete. Retry in a new directory.
+
+Treat the result as a candidate for review. Verify the run, verdicts and model digests against trusted job records. The JSON cannot authenticate the meter or grader. Confirm task quality, disk space and peak memory separately.
+
 ## How to read the numbers
 
 - `j_per_solve` divides total marginal joules from **all** measured attempts by total successes. A spends 200 J for three successes, including the cost of the failed attempt. A zero denominator gives `null`.
