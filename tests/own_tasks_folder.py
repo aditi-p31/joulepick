@@ -14,7 +14,9 @@ STEP, TASK_S, IDLE_W = 0.02, 0.2, 3.0
 
 
 def make(root, tasks, models, check=("contains", None)):
-    """models: {name: {"answers": [...], "gb": 1.0, "busy_w": 6.0 or one per task, "idle": watts of 100 idle readings}}.
+    """models: {name: {"answers": [...], "gb": 1.0, "busy_w": 6.0 or one per task, "idle": watts of 100 idle readings,
+    "task_s": seconds per task, "gap_s": seconds between two tasks}}. With "task_s" the readings keep their own clock, and
+    each gives the average power since the reading before it, so a short task can end between two readings.
     check: (match, command). Returns (tasks file, run folder)."""
     root = Path(root)
     tasks_file, out = root / "tasks.jsonl", root / "run"
@@ -37,13 +39,25 @@ def make(root, tasks, models, check=("contains", None)):
         t_idle = [now, t + STEP / 4]
         start = t + STEP / 2
         metrics, samples = [], []
+        if "task_s" in m:
+            windows, a = [], start
+            for seconds in m["task_s"]:
+                windows.append((a, a + seconds))
+                a += seconds + m.get("gap_s", 0)
+            watts = m.get("busy_w", 6.0)
+            while t < windows[-1][1] + STEP:
+                t += STEP
+                power.append((t, IDLE_W + watts * sum(max(0, min(t, z) - max(t - STEP, y)) for y, z in windows) / STEP))
         for i, task in enumerate(tasks):
             busy = m.get("busy_w", 6.0)
             busy = busy[i] if isinstance(busy, list) else busy
-            for _ in range(round(TASK_S / STEP)):
+            for _ in range(0 if "task_s" in m else round(TASK_S / STEP)):
                 t += STEP
                 power.append((t, IDLE_W + busy))
-            metrics.append({"task_id": task["id"], "dataset": O.DATASET, "wall_s": TASK_S, "ts": t + STEP / 2,
+            wall, end = TASK_S, t + STEP / 2
+            if "task_s" in m:
+                wall, end = m["task_s"][i], windows[i][1]
+            metrics.append({"task_id": task["id"], "dataset": O.DATASET, "wall_s": wall, "ts": end,
                             "eval_count": 5, "prompt_eval_count": 5, "done_reason": "stop"})
             samples.append({"task_id": task["id"], "solution": m["answers"][i]})
         (bdir / "power.jsonl").write_text("".join(json.dumps({"w": w, "t": round(x, 4)}) + "\n" for x, w in power))

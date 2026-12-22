@@ -2,7 +2,7 @@
 
 `joulepick own-tasks` runs your tasks against models on your computer and reports joules per solved task. You bring a file of tasks, and you say how to tell a right answer.
 
-Status: run with a simulated server and a simulated meter only, on 2026-12-22; a measured run is pending. No real model and no real meter has been used with this mode yet. The mode is in the source tree. No published package has it, 0.1.1 included.
+Status: this mode ran twice with real models and a real meter, on 2026-12-22, on a machine that was not quiet. That shows that it works. No energy figure from these runs is stated here. [What was run](#what-was-run) has the steps and what was not run. All other tests used a simulated server and a simulated meter. The mode is in the source tree. No published package has it, 0.1.1 included.
 
 **The figures are not a benchmark score.** They describe your tasks and your check. Do not compare them with HumanEval+ or MBPP+ results, with the paper, or with a run on other tasks.
 
@@ -63,14 +63,42 @@ You also need:
 Plug in the charger, close other programs, leave out `--mock` and name your models. The first one is the reference for the ratios:
 
 ```sh
-# Not run: this needs Ollama, two models and a meter.
+# Not run by the tests of this repository: this needs Ollama, two models and a meter.
 joulepick own-tasks --tasks tasks.jsonl --match contains \
-  qwen2.5-coder:1.5b-instruct-q4_K_M qwen2.5-coder:3b-instruct-q4_K_M
+  qwen2.5-coder:1.5b-instruct-q4_K_M qwen2.5-coder:0.5b-instruct-q4_K_M
 ```
 
 This run is written to `joulepick-own-run`. The simulated run went to `joulepick-own-mock`. A folder never holds both.
 
-Three short tasks are enough to try the command and too few to measure. A meter on a Mac is read every 0.2 s, and a one-word answer can take less than that. Ten tasks are the least for a 95% interval, and more is better.
+Three short tasks are enough to try the command and too few to measure. Ten tasks are the least for a 95% interval, and more is better.
+
+## How short can a task be
+
+The meter gives one power reading per interval: every 200 ms with macmon, every 100 ms with NVML. A reading of macmon covers the time since the reading before it. It counts in full for the task in which it is taken. For a task this means:
+
+- A task shorter than the interval can end without any reading. Its joules are then 0. That is not a measurement. Its energy is counted for a later task, the one in which the next reading is taken.
+- A task with one reading is not resolved either. The reading also covers time before the task began, so it can hold energy of the tasks before it.
+- A task of 2 seconds gets about 10 readings with macmon. The more readings a task has, the less the time at its two ends counts.
+- A reading at or below the idle baseline counts as 0 J. So a task with a reading can show 0 J too.
+
+A one-word answer of a small model can be too short. In the real runs below, the tasks without a reading took between 0.03 and 0.17 seconds. Other tasks of that length had one.
+
+The energy of a model is the sum over its tasks. When tasks follow each other without a pause, every reading falls into one of them, so short tasks do not make this sum lower. It can be wrong at the two ends, by up to about one reading each. The first reading can cover time before the first task, which can make the sum too high or too low. The energy after the last reading is not counted, which makes it too low. This matters when all tasks together have few readings. A reading that is taken between two tasks is not counted, and then the sum is too low. The report says so in a note whenever it happened.
+
+What the report does:
+
+- The file `own_tasks_per_task.csv` has the number of readings of each task in `meter_readings`. `no_meter_reading` is 1 when there was none.
+- A note names how many tasks had no reading, and `*` marks the figures of that model in the table.
+- When no task was without a reading but more than half of the tasks had only one, a note says that joules per task and the 95% interval are rough. The table is not marked then, because the sum over the tasks is sound.
+- `--budget-gb` names no file when more than half of the tasks of a model that fits had no reading.
+
+With NVML the meter is an energy counter. The joules of a task without a reading are then interpolated between two readings. The same columns, note and rule apply. This was tested with made-up readings only.
+
+What you can do:
+
+- Ask for longer answers, or put many one-word questions into one prompt, so that one task lasts a few seconds. Your check then has to judge the whole answer.
+- If the tasks must stay short, use only the number of tasks solved and leave the joules per task out.
+- `--interval-ms` asks the meter for another interval. JoulePick passes any whole number above 0 on to macmon and does not check that the readings keep to it. No value other than 200 was run with this mode, and nothing here shows that shorter intervals are accurate. A folder keeps one interval, so use a new `--out` folder.
 
 ## The tasks file
 
@@ -230,7 +258,7 @@ A run folder remembers the tasks file (by its SHA-256), the check, the check tim
 | nothing | The run continues. Finished models are kept, and their saved answers are checked again |
 | only a file that your check reads by itself | JoulePick cannot see this. It is the row above. If a verdict changes, the earlier verdicts are kept and the report says how many changed |
 | only the content of a file your check command names | The same. The saved answers of all models are checked with the new content, and the earlier verdicts are kept |
-| the check command, the match or `--check-timeout` | The command stops. Use a new `--out` folder to measure again, or add `--rescore` |
+| the check command, the match or `--check-timeout` | The command stops with exit status 1. Use a new `--out` folder to measure again, or add `--rescore` |
 | the tasks file or a setting such as `--max-tokens` | The command stops and names the difference. Use a new `--out` folder |
 
 `--rescore` keeps the saved answers and the measured energy and checks every saved answer with the check you give now. It needs no server and no meter. Leave out the model names and the options of the meter and the server (`--energy`, `--macmon`, `--interval-ms`, `--host`, `--api`, `--base-url`, `--allow-battery`): with one of them the command stops with exit status 2. The report says that the energy was not measured again, and names the check before. The earlier verdicts go to a file in `earlier_verdicts/` whose first line holds the earlier check. For example, to replace the match of the first example:
@@ -253,13 +281,15 @@ joulepick own-tasks --mock --tasks tasks.jsonl --match exact --budget-gb 1,2,4 -
 
 This is not the rule of `joulepick run`, which ranks by tasks solved first and uses energy only to break ties. When that rule picks another file, the line below the decision names it. When it picks the same file, the line shows the evidence label of that rule: "significant lead" or "lead unresolved". Other lines say when the decision rests on fewer than 10 solved tasks, when only one file fits, and when the run cannot tell the file apart from another on joules per solved task.
 
-No file is named when a file that fits has a flag or was excluded, when no file fits, or when none of those that fit solved enough tasks. When any file has answers without a verdict, also one above the budget, no file is named for a budget that two or more files fit, as in `joulepick run`. The line then names that file and says so. The listed size is rounded, so check disk space and memory yourself.
+No file is named when a file that fits has a flag or was excluded, when more than half of the tasks of a file that fits had no meter reading of their own, when no file fits, or when none of those that fit solved enough tasks. When any file has answers without a verdict, also one above the budget, no file is named for a budget that two or more files fit, as in `joulepick run`. The line then names that file and says so. The listed size is rounded, so check disk space and memory yourself.
 
 ## What the report means
 
 - **J/solved**: energy of all tasks above the idle baseline, failed ones included, divided by the number solved. This is the same calculation as in `joulepick run`, with the same idle window, warm load and energy log.
 - **Undefined**: no task was solved, a verdict is missing, or the energy was not above idle. The table says `undefined` and the JSON has `null` with a reason.
 - **vs**: ratio to the first model you named. The 95% interval resamples the tasks. It needs at least 10 tasks, and there is none when a resample too often holds no solved task.
+- **`*`**: some tasks of this model had no meter reading of their own, so its energy is rough. On a ratio it can also be the first model that has such tasks. See [How short can a task be](#how-short-can-a-task-be).
+- **Server**: only with `--api openai`. The `system_fingerprint` that the replies carried.
 - **Excluded files**: the meter did not cover the tasks well enough. While measuring, this stops the run with a message.
 
 The notes, with their exact conditions:
@@ -267,7 +297,8 @@ The notes, with their exact conditions:
 | Note | When it appears |
 |---|---|
 | "rests on only N solved tasks" | N is below 10 |
-| "last about N meter readings" | All tasks of a model together last fewer than 50 readings of the meter |
+| "last about N meter readings" | All tasks of a model together last fewer than 50 readings of the meter, and each task had at least one |
+| "N of M tasks had no meter reading of their own" | At least one task of the model had no reading. The note then also says on how many readings the energy of the model rests, and takes the place of the one above |
 | "of N tasks, A were solved by no model and B by every model" | Always with two or more models. A counts the tasks where every model failed or timed out. A task without a verdict counts in neither |
 | "fewer than 10 tasks: no 95% interval" | Two or more models have a J/solved and there are fewer than 10 tasks |
 | "cannot tell these files apart" | The 95% interval of the ratio of two models includes 1, or cannot be computed. The interval covers the choice of tasks. It does not cover how much the energy changes from run to run, because this mode makes one pass per model |
@@ -282,9 +313,9 @@ There is no significance test for energy in this mode.
 
 In the run folder (default `joulepick-own-run`, or `joulepick-own-mock` with `--mock`):
 
-- `results/own_tasks_report.md`: the report as printed. It can quote the message of a failed check, and that message can quote an answer;
-- `results/own_tasks_result.json`: `schema` is `joulepick-own-tasks` and `schema_version` is 1. It holds the SHA-256 of the tasks file, the check, the settings, the energy source and scope, and for each model the listed size, tasks solved, energy, joules per solved task, ratio, and the verdict, seconds and joules of every task;
-- `results/own_tasks_per_task.csv`: one row per model and task, with the schema name and version, `verdict`, `seconds`, `joules`, the energy source, the check and the settings. The columns that start with `file_` repeat the totals of the model on each of its rows, so do not add them up;
+- `results/own_tasks_report.md`: the report alone. On the screen the progress lines and the report both go to standard output, as with `joulepick run`. The report can quote the message of a failed check, and that message can quote an answer;
+- `results/own_tasks_result.json`: `schema` is `joulepick-own-tasks` and `schema_version` is 1. It holds the SHA-256 of the tasks file, the check, the settings, the energy source and scope, and for each model the listed size, tasks solved, energy, joules per solved task, ratio, the number of meter readings, the number of tasks without one, and the verdict, seconds, joules and `meter_readings` of every task. With `--api openai`, `server_reported_fingerprints` has the fingerprints per model;
+- `results/own_tasks_per_task.csv`: one row per model and task, with the schema name and version, `verdict`, `seconds`, `joules`, `meter_readings`, `no_meter_reading`, the energy source, the check and the settings. The columns that start with `file_` repeat the totals of the model on each of its rows, so do not add them up;
 - `blocks/`: answers, timings, energy log and verdicts per model;
 - `earlier_verdicts/`: verdicts that another check replaced.
 
@@ -292,7 +323,7 @@ In the run folder (default `joulepick-own-run`, or `joulepick-own-mock` with `--
 
 `verdict` is `pass`, `fail`, `timeout` or `no verdict`. A simulated run has `"simulated": true` in the JSON, `1` in the column `simulated` of the CSV, and the word SIMULATED at the top of the report.
 
-The JSON and the CSV hold no prompt and no answer unless you add `--include-text`. They do hold the task ids, the name of the tasks file, the model names, the server address of `--api openai` and the check command as you typed it, so keep private text and private paths out of those. The other folders hold the answers. Share the JSON and the CSV, not the run folder.
+The JSON and the CSV hold no prompt and no answer unless you add `--include-text`. They do hold the task ids, the name of the tasks file, the model names, the server address of `--api openai` and the check command as you typed it, so keep private text and private paths out of those. The other folders hold the answers. Share the JSON and the CSV, not the run folder. `session.json` holds the full path of the meter program, which can contain your user name, and the server address. JoulePick keeps the path because it is part of the setup that repeated passes of `joulepick run` are compared by.
 
 If you publish figures from this mode, name the tasks, the check, the machine, the energy source and its scope, and the JoulePick version. Do not call them a benchmark score, and do not state a difference that the notes say the run cannot show.
 
@@ -302,10 +333,10 @@ Exit status: 0 the report is complete; 1 the command stopped with a message, or 
 
 ## Another local server
 
-`--api openai` talks to a server on this computer that has the OpenAI chat completions interface, as llama.cpp's server, LM Studio and vLLM document it. **It has been tried against a stand-in server only. It has not been run with llama.cpp, LM Studio or vLLM.**
+`--api openai` talks to a server on this computer that has the OpenAI chat completions interface, as llama.cpp's server, LM Studio and vLLM document it. **It ran with one real server, in two runs: `llama-server` of llama.cpp build b10434, on 2026-12-22, with one model file. LM Studio, vLLM and other servers were not run.** All other tests used a stand-in server.
 
 ```sh
-# Not run: this needs a server at this address and a meter.
+# Not run as printed: this needs a server at this address and a meter. The model names are made up.
 joulepick own-tasks --tasks tasks.jsonl --match contains --budget-gb 4 \
   --api openai --base-url http://127.0.0.1:8080/v1 my-model-q4=1.9 my-model-q8=3.3
 ```
@@ -317,6 +348,57 @@ joulepick own-tasks --tasks tasks.jsonl --match contains --budget-gb 4 \
 - When the token limit ends a reply before any answer text, as can happen with a model that reasons first, your check gets an empty answer. A note gives the share of answers stopped at the token cap when it is above 5%. Raise `--max-tokens` for such a model.
 - The server sets the context size. `--num-ctx` and `--host` are refused, and no note says when a task filled the context.
 - JoulePick cannot see whether a model file changed between two sessions, and sends no API key.
+- JoulePick does not know which server answers. It records the `system_fingerprint` of the replies for each model, in `session.json`, in the JSON result and at the top of the report. This is what the server says about itself, and nobody checked it. When the value changes during the run, the report says so. When the replies have none, the report says that too, and you should write down the server and its version yourself.
+
+## What was run
+
+Two runs on 2026-12-22, on one Mac (Apple silicon, 16 GB, macOS 26.5.1) on mains power, with Python 3.9.6 and macmon 0.8.2 read every 200 ms. The task file had 12 tasks: 6 with a one-word or one-number answer and 6 that ask for a short Python function. The options were the defaults. The first run used the first version of this mode, before the columns for meter readings, the `*` marks and the fingerprint were added. The second run used the code with them.
+
+**The machine was not quiet in either run. Other programs were running. The report flagged every idle window of the first run and both idle windows with Ollama of the second. So no energy figure of these runs is given.**
+
+### The first run
+
+With Ollama 0.40.25 and the models `qwen2.5-coder:1.5b-instruct-q4_K_M` and `qwen2.5-coder:0.5b-instruct-q4_K_M`:
+
+| Step | Exit status | Result |
+|---|---|---|
+| `--match contains --budget-gb 0.5,1,2` | 0 | Solved 12 of 12 (1.5b) and 11 of 12 (0.5b) |
+| The same command again | 0 | Both models "already measured, skipped", and the same report |
+| `--match exact --rescore` | 0 | Solved 6 of 12 and 5 of 12. The energy was not measured again, and the earlier verdicts were kept |
+| `--match json` | 2 | Stopped, because a `reference` was not JSON |
+| `--match contains` on the folder that then held `exact` | 1 | Stopped, because the folder was checked with another check |
+| `joulepick report` on the folder | 2 | Refused, because it is not a benchmark run |
+
+With `llama-server` of llama.cpp build b10434 and a 0.5b Q4_K_M file, through `--api openai`:
+
+| Step | Exit status | Result |
+|---|---|---|
+| `--match contains --budget-gb 0.5,1` | 0 | Solved 11 of 12 |
+
+Of the 24 task rows with Ollama 8 had no meter reading, and of the 12 rows with `llama-server` 6. This was counted later from the saved readings, because the first version did not report it.
+
+### The second run
+
+The same machine, models, task file and options, with the code that reports the meter readings of each task and the fingerprint.
+
+| Step | Exit status | Result |
+|---|---|---|
+| Ollama 0.40.25, two models, `--match contains --budget-gb 0.5,1,2` | 0 | Solved 12 of 12 (1.5b) and 11 of 12 (0.5b). 3 of 12 and 6 of 12 tasks had no meter reading. Every energy figure in the table had a `*`, each model had the note on tasks without a reading, and each budget line named them |
+| `llama-server` b10434, `--api openai`, `--match contains --budget-gb 0.5,1` | 0 | Solved 11 of 12. 6 of 12 tasks had no meter reading. The report had the line "Server: system_fingerprint b10434-7e4c0a968 (reported by the server in its replies, not checked)" |
+| The same command again | 0 | "already measured, skipped", and the same Server line. `session.json` and the JSON result held the fingerprint |
+
+The budget lines still named a file. A file is withheld only when more than half of the tasks of a file that fits had no reading, and here it was at most exactly half.
+
+Not run:
+
+- a quiet machine, so there is no energy figure to state;
+- another model family, a model that reasons first, or a larger model;
+- with a real model: a check command (`--check`), `--match regex`, a measurement with `--match json`, `--include-text`, `--min-solved`, `--check-timeout`, `--interval-ms` and `--allow-battery`;
+- a real run with NVML, on Linux or Windows, or with a Python other than 3.9.6;
+- a server other than Ollama 0.40.25 and `llama-server` b10434;
+- a run that is stopped and continued on a real server;
+- a `system_fingerprint` that changes during a run, or replies without one, with a real server. Both were tested with a stand-in;
+- a budget line that is withheld because of tasks without a reading, the note for tasks with one reading each, and the note for readings between two tasks. None of them came up in the two runs. They were tested with made-up readings.
 
 ## Other options
 

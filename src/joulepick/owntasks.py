@@ -13,6 +13,7 @@ A verdict belongs to the check that made it. session.json names the check, every
 and summarize() stops when the two differ. apply_check() is the only place that writes verdicts.
 """
 import argparse
+import bisect
 import csv
 import glob
 import io
@@ -33,7 +34,7 @@ from . import power as P
 from . import report as R
 from . import runner
 from . import select as S
-from .energy import read_jsonl
+from .energy import assign, read_jsonl, windows
 from .ollama import Ollama, OllamaError, normalize
 from .ownchecks import MATCHES, BadInput, Check, describe, escaped, load_tasks, printable, short, valid_record
 
@@ -287,12 +288,18 @@ def open_folder(args, sha):
     own = old.get("own_tasks") if isinstance(old, dict) else None
     if not (isinstance(own, dict) and own.get("schema") == SCHEMA and own.get("schema_version") == SCHEMA_VERSION
             and old.get("tool_version") == __version__ and valid_record(own.get("check"))
+            and isinstance(own.get("server_reported_fingerprints") or {}, dict)
             and isinstance(own.get("earlier_checks"), list) and isinstance(old.get("settings"), dict)
             and all(isinstance(c, dict) and valid_record(c.get("check")) for c in own["earlier_checks"])
             and isinstance(old.get("sampler"), dict) and isinstance(old.get("models_order"), list)
             and isinstance(old.get("files"), dict)):
         raise SystemExit(f"{args.out} holds another kind of run, a damaged one, or one from another JoulePick version; "
                          "use a new --out folder")
+    if own.get("simulated") is not (old["sampler"].get("source") == "mock"):
+        kinds = ("measured", "simulated (--mock)")
+        raise SystemExit(f"{args.out}: session.json contradicts itself. By its meter the folder holds a "
+                         f"{kinds[old['sampler'].get('source') == 'mock']} run, and by its field own_tasks.simulated it does "
+                         "not. It was changed after the run; use a new --out folder")
     if own.get("tasks_sha256") != sha:
         raise SystemExit(f"{args.out} holds a run with another tasks file (SHA-256 {str(own.get('tasks_sha256'))[:12]} "
                          f"then, {sha[:12]} now); use a new --out folder")
@@ -409,6 +416,8 @@ def measure(args, tasks, sha, check, n_ref, old):
                        "simulated": bool(args.mock), "tasks_file": os.path.basename(args.tasks), "tasks_sha256": sha,
                        "n_tasks": len(tasks), "reference_answers_checked": n_ref, "check": before["check"],
                        "earlier_checks": before["earlier_checks"]})
+        if sizes is not None:                      # {model: every value its replies carried, None for none}
+            said = session["own_tasks"]["server_reported_fingerprints"] = dict(before.get("server_reported_fingerprints") or {})
         runner.write_json(os.path.join(args.out, "session.json"), session)
         if not args.mock:
             awake = runner.keep_awake()
@@ -424,7 +433,12 @@ def measure(args, tasks, sha, check, n_ref, old):
             log(f"[{k}/{len(models)}] {tag} ({'no listed size' if gb is None else f'{gb:.3g} GB listed'})")
             try:
                 runner.check_power_source(args)
+                if sizes is not None:
+                    client.fingerprints = []
                 runner.run_block(client, sampler, Prompts(tasks), tag, task_list, bdir, session, args)
+                if sizes is not None:
+                    said[tag] = client.fingerprints
+                    runner.write_json(os.path.join(args.out, "session.json"), session)
             except SystemExit as e:                # finished files are still checked and reported below
                 stop = SystemExit(str(e).replace("Ollama failed", "the server failed")) if sizes is not None else e
                 break
@@ -453,6 +467,59 @@ def verdicts_of(run_dir, tag, check_id):
         raise SystemExit(f"{path} holds verdicts that were not made by the check session.json names. "
                          "Run the own-tasks command again to check the saved answers")
     return {v["task_id"]: v["check"] for v in rows}
+
+
+def server_line(said, tags):
+    """What the replies said about the server behind --api openai, for the head of the report."""
+    said = said or {}
+    if not any(said.get(t) for t in tags):
+        return "Server: no system_fingerprint was recorded for this run"
+    seen = list(dict.fromkeys(x for t in tags for x in said.get(t) or []))
+    if seen == [None]:
+        return "Server: its replies carried no system_fingerprint, so this report cannot say which server it was"
+    words = [escaped(x) if x else "none" for x in seen[:4]] + ([f"{len(seen) - 4} more"] if len(seen) > 4 else [])
+    line = f"Server: system_fingerprint {', '.join(words)} (reported by the server in its replies, not checked)"
+    lost = [t for t in tags if not said.get(t)]
+    if lost:
+        line += ". None was recorded for " + ", ".join(lost)
+    if len(seen) > 1:
+        line += (". It changed during the run, so the server or its settings may have changed, and the energy figures may "
+                 "not belong to one server")
+    return line
+
+
+def reading_counts(run_dir, tag, kind, mets):
+    """({task id: meter readings in its window}, readings between the first and the last task that are in no window).
+    Power readings are assigned by the released rule (energy.assign), as for the joules."""
+    path = os.path.join(runner.block_dir(run_dir, tag, 1), "power.jsonl")
+    if kind == "power":
+        power = A.load_power_log(path)[0]
+        times, counts = [t for t, _ in power], {tid: len(ii) for tid, ii in assign(power, mets)[0].items()}
+    else:
+        times = A.load_counter(path)[0].raw_t
+        counts = {tid: bisect.bisect_right(times, z) - bisect.bisect_left(times, a) for tid, a, z in windows(mets)}
+    ws = windows(mets)
+    span = bisect.bisect_right(times, max(z for _, _, z in ws)) - bisect.bisect_left(times, min(a for _, a, _ in ws))
+    return counts, max(0, span - sum(counts.values()))
+
+
+def reading_note(kind, tasks, unread, readings, outside):
+    """The note for a file with tasks that no meter reading fell into."""
+    out = f"{unread} of {tasks} tasks ({100 * unread / tasks:.0f}%) had no meter reading of their own, "
+    if kind == "power":
+        out += ("so their 0 J is not a measurement. A reading counts in full for the task in which it is taken, so the energy "
+                "of a short task goes to a later task, or to none after the last reading. ")
+    else:
+        out += "so their joules are interpolated between two readings and are not a measurement of the task. "
+    out += f"Joules per task and the 95% interval are rough. The energy of the file rests on {readings} readings in all"
+    out += ", which is few, so it is rough too" if readings < A.MIN_SAMPLES_FOR_TOL else ""
+    if outside and kind == "power":
+        out += f". {outside} more fell between two tasks and are not counted, so the energy of the file is counted too low"
+    return out + ". Use longer tasks"
+
+
+def mostly_unread(f):
+    return 2 * f.get("tasks_without_reading", 0) > f.get("tasks", 0)
 
 
 def quiet_notes(res, tag):
@@ -527,6 +594,12 @@ def decisions(res, files, min_solved):
         if not enough:
             d["withheld_because"] = f"no file that fits solved at least {min_solved} tasks" if fits else "no file fits"
             continue
+        unread = {t: f"{files[t]['tasks_without_reading']} of {files[t]['tasks']} tasks" for t in fits
+                  if files[t].get("tasks_without_reading")}
+        if any(mostly_unread(files[t]) for t in fits):
+            d["withheld_because"] = "more than half of the tasks had no meter reading of their own (" + ", ".join(
+                f"{t}: {x}" for t, x in unread.items() if mostly_unread(files[t])) + ")"
+            continue
         best = d["file"] = S.frontier(enough)[0]
         mine, top = summary[best], row["pick"]
         if len(fits) == 1:
@@ -540,6 +613,9 @@ def decisions(res, files, min_solved):
                                  f"pick of the rule `joulepick run` uses, most tasks solved first{tail}")
         if mine["solves"] < A.MIN_SOLVES:
             d["cautions"].append(f"it rests on only {mine['solves']} solved tasks")
+        if unread:
+            d["cautions"].append("tasks without a meter reading of their own, so the energy is rough: "
+                                 + ", ".join(f"{t} {x}" for t, x in unread.items()))
         close = [t for t in enough if t != best and not_apart(res, best, t)]
         if close:
             d["cautions"].append("this run cannot tell it apart on J/solved from " + ", ".join(close))
@@ -551,7 +627,7 @@ def summarize(run_dir, tasks, budgets=(), min_solved=None, include_text=False):
     res = A.analyze(run_dir, budgets=budgets, sensitivity=False)
     sess, own = res["session"], res["session"]["own_tasks"]
     step = (sess["sampler"].get("interval_ms") or 1000) / 1000.0
-    simulated = sess["sampler"]["source"] == "mock"
+    simulated = sess["sampler"]["source"] == "mock" or own["simulated"] is not False
     files = {}
     for tag, s in res["summary"].items():
         checks = verdicts_of(run_dir, tag, own["check"]["id"])
@@ -590,20 +666,32 @@ def summarize(run_dir, tasks, budgets=(), min_solved=None, include_text=False):
             notes.append(f"prompt plus answer filled the {ctx}-token context in {full} tasks, so "
                          "the prompt may have been cut; try a larger --num-ctx")
         n_samples = sum(v["m"]["wall_s"] for v in rows.values()) / step
-        if n_samples < A.MIN_SAMPLES_FOR_TOL:
+        counts, outside = reading_counts(run_dir, tag, res["kind"], [v["m"] for v in rows.values()])
+        readings, unread = sum(counts.values()), sum(1 for tid in rows if not counts.get(tid))
+        if unread:
+            notes.append(reading_note(res["kind"], len(rows), unread, readings, outside))
+        elif n_samples < A.MIN_SAMPLES_FOR_TOL:
             notes.append(f"all tasks together last about {n_samples:.0f} meter readings, so the energy is rough; use more "
                          "or longer tasks")
+        single = sum(1 for tid in rows if counts.get(tid) == 1)
+        if not unread and 2 * single > len(rows):
+            notes.append(f"{single} of {len(rows)} tasks had only one meter reading, so joules per task and the 95% "
+                         "interval are rough")
+        if not unread and outside and res["kind"] == "power":       # with unread tasks, reading_note says it
+            notes.append(f"{outside} meter readings fell between two tasks and are not counted, so the energy of the "
+                         "file is counted too low")
         notes += quiet_notes(res, tag)
         per_task = [{"id": t["id"], "verdict": {"error": "no verdict"}.get(checks[t["id"]]["status"], checks[t["id"]]["status"])
                      if t["id"] in checks else "no verdict", "seconds": rows[t["id"]]["m"]["wall_s"],
-                     "joules": rows[t["id"]]["j"]} for t in tasks]
+                     "joules": rows[t["id"]]["j"], "meter_readings": counts.get(t["id"], 0)} for t in tasks]
         if include_text:
             answers = saved_answers(runner.block_dir(run_dir, tag, 1), tag, tasks)
             for t, row in zip(tasks, per_task):
                 row.update(prompt=t["prompt"], answer=answers[t["id"]])
         files[tag] = {"listed_gb": info["listed_gb"], "size_bytes": info["size_bytes"], "digest": info["digest"],
                       "tasks": s["n"], "solved": s["solves"], "failed": count["fail"], "check_timeouts": count["timeout"],
-                      "check_errors": count["error"], "energy_j": s["energy_j"],
+                      "check_errors": count["error"], "meter_readings": readings, "tasks_without_reading": unread,
+                      "energy_j": s["energy_j"],
                       "joules_per_solved_task": None if why else s["jps"], "undefined_because": why,
                       "ratio_to_reference": None, "ratio_ci95": None, "warnings": warnings, "notes": notes,
                       "check_said": said, "per_task": per_task}
@@ -625,6 +713,7 @@ def summarize(run_dir, tasks, budgets=(), min_solved=None, include_text=False):
                                      if c["check"]["id"] == own["check"]["id"]),
            "settings": sess["settings"],
            "energy": dict({k: v for k, v in sess["sampler"].items() if k != "binary"}, csv_scope=R.scope_of(res)),
+           "server_reported_fingerprints": own.get("server_reported_fingerprints"),
            "energy_rule": res["rule"], "idle_rule": res["idle_mode"], "idle_w": res["idle_pooled_w"], "reference": ref,
            "files": files, "excluded": res["excluded"], "notes": notes, "min_solved": n_min if budgets else None,
            "budgets": decisions(res, files, n_min)}
@@ -636,9 +725,12 @@ def text_report(r):
     for tag, f in sorted(r["files"].items(), key=lambda kv: (kv[1]["listed_gb"] or 0, kv[0])):
         ci, ratio = f["ratio_ci95"], f["ratio_to_reference"]
         solved = f"{f['solved']}/{f['tasks']}" + (f", {f['check_errors']} no verdict" if f["check_errors"] else "")
-        rows.append([tag, R.gb(f["listed_gb"]), solved, R.fmt_j(f["energy_j"]),
-                     "undefined" if f["undefined_because"] else R.fmt_j(f["joules_per_solved_task"]),
-                     "-" if ratio is None else f"{ratio:.2f}", f"{ci[0]:.2f} to {ci[1]:.2f}" if ci else "-"])
+        star = "*" if f["tasks_without_reading"] else ""
+        both = "*" if star or r["files"][r["reference"]]["tasks_without_reading"] else ""
+        rows.append([tag, R.gb(f["listed_gb"]), solved, R.fmt_j(f["energy_j"]) + star,
+                     "undefined" if f["undefined_because"] else R.fmt_j(f["joules_per_solved_task"]) + star,
+                     "-" if ratio is None else f"{ratio:.2f}{both}", f"{ci[0]:.2f} to {ci[1]:.2f}{both}" if ci else "-"])
+    short_ = [f"{t}: {f['tasks_without_reading']} of {f['tasks']}" for t, f in r["files"].items() if f["tasks_without_reading"]]
     out = ["joulepick: energy per solved task on YOUR OWN TASKS (not a benchmark score)", ""]
     if r["simulated"]:
         out += [SIMULATED, ""]
@@ -652,9 +744,13 @@ def text_report(r):
         out.append(f"{c['same_check_changed']} verdicts changed when the same check ran again. A file that the check reads "
                    f"and its command does not name may have changed. The verdicts before are in {c['verdicts']}")
     out += [f"Energy: {r['energy']['source']} ({r['energy']['scope']}), idle baseline {r['idle_w']:.2f} W subtracted, "
-            f"rule {r['energy_rule']}", "",
+            f"rule {r['energy_rule']}",
+            *([server_line(r["server_reported_fingerprints"], list(r["files"]))] if r["settings"].get("api") == "openai"
+              else []), "",
             R.table(rows, ["file", "listed GB", "solved", "energy J" + sim, "J/solved" + sim, f"vs {r['reference']}",
-                           "95% CI"]), "",
+                           "95% CI"]),
+            *(["* rough: tasks without a meter reading of their own (" + ", ".join(short_) + "). See the notes."] if short_
+              else []), "",
             "J/solved: energy of all tasks, failed ones included, divided by the tasks solved.",
             "The time and energy of the check are not counted.", NOT_A_BENCHMARK]
     if r["budgets"]:
@@ -663,7 +759,7 @@ def text_report(r):
         for d in r["budgets"]:
             f = r["files"].get(d["file"])
             out.append(f"  {R.budget_text(d['budget_gb'])} GB: " + (
-                f"{d['file']}, {R.fmt_j(f['joules_per_solved_task'])} J/solved{sim}, {f['solved']}/{f['tasks']} solved" if f
+                f"{d['file']}, {R.fmt_j(f['joules_per_solved_task'])}{'*' if f['tasks_without_reading'] else ''} J/solved{sim}, {f['solved']}/{f['tasks']} solved" if f
                 else f"no decision, {d['withheld_because']}"))
             out += [f"    - {c}" for c in d["cautions"]]
         out.append("Rounded decimal GB can hide extra file bytes. Check disk and memory limits separately.")
@@ -685,7 +781,7 @@ def text_report(r):
 CSV_COLS = ["schema", "schema_version", "simulated", "config", "dataset", "task_id", "verdict", "seconds", "joules",
             "energy_source", "energy_scope", "energy_rule", "idle_rule", "tasks_sha256", "check", "check_id",
             "same_check_changed", "max_tokens", "num_ctx", "seed", "file_listed_gb", "file_tasks", "file_solved", "file_energy_j",
-            "file_joules_per_solved_task", "file_ratio_to_reference"]
+            "file_joules_per_solved_task", "file_ratio_to_reference", "meter_readings", "no_meter_reading"]
 
 
 def csv_text(r, include_text):
@@ -699,7 +795,8 @@ def csv_text(r, include_text):
                    f"{t['joules']:.6f}", r["energy"]["source"], r["energy"]["csv_scope"], r["energy_rule"], r["idle_rule"],
                    r["tasks_sha256"], short(r["check"]), r["check"]["id"], r["same_check_changed"],
                    *(blank(r["settings"][k]) for k in ("max_tokens", "num_ctx", "seed")), blank(f["listed_gb"]), f["tasks"],
-                   f["solved"], f["energy_j"], blank(f["joules_per_solved_task"]), blank(f["ratio_to_reference"])]
+                   f["solved"], f["energy_j"], blank(f["joules_per_solved_task"]), blank(f["ratio_to_reference"]),
+                   t["meter_readings"], int(not t["meter_readings"])]
             if include_text:
                 row += [t["prompt"].replace("\0", "\ufffd"), t["answer"].replace("\0", "\ufffd")]
             w.writerow(row)
@@ -792,8 +889,9 @@ def parser():
     p.add_argument("--cooldown-s", type=float, help="pause before each file's idle window (default 30 s)")
     p.add_argument("--host", help="Ollama address (default $OLLAMA_HOST or 127.0.0.1:11434)")
     p.add_argument("--api", choices=["ollama", "openai"],
-                   help="openai: a local server with the OpenAI chat completions interface, at --base-url. Tried against a "
-                        "stand-in server only (default ollama)")
+                   help="openai: a local server with the OpenAI chat completions interface, at --base-url. Run "
+                        "once with a real server, llama-server of llama.cpp build b10434, on 2026-12-22. No other server "
+                        "was run (default ollama)")
     p.add_argument("--base-url", metavar="URL", help="with --api openai, for example http://127.0.0.1:8080/v1")
     p.add_argument("--allow-battery", action="store_true", help="measure on a Mac running on battery")
     p.add_argument("--max-tokens", type=positive(int), help="answer length limit (default 768)")

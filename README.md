@@ -152,7 +152,7 @@ If you have only historical exports, keep the comparison descriptive. A signific
 
 ## Use your own tasks
 
-`joulepick own-tasks` measures energy per solved task on tasks you bring: a JSONL file with an id and a prompt per line, and a built-in or own check that decides whether one answer is right. It is in this source tree and in no published package, 0.1.1 included. It has been run with a simulated server and meter only (2026-12-22); a measured run is pending. See [the guide](https://github.com/aditi-p31/joulepick/blob/main/docs/own-tasks.md).
+`joulepick own-tasks` measures energy per solved task on tasks you bring: a JSONL file with an id and a prompt per line, and a built-in or own check that decides whether one answer is right. It is in this source tree and in no published package, 0.1.1 included. It ran twice with real models and a real meter (2026-12-22), on a machine that was not quiet, so no energy figure from these runs is stated. See [the guide](https://github.com/aditi-p31/joulepick/blob/main/docs/own-tasks.md).
 
 ## Why count energy per solved task
 

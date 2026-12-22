@@ -269,6 +269,16 @@ class Folder(unittest.TestCase):
         (self.out / "session.json").write_text(json.dumps(s))
         self.stopped("--match", "exact", "--rescore", "--mock", words=("holds a measured run",))
 
+    def test_a_session_whose_two_marks_disagree_is_refused(self):
+        kept = self.session()
+        for source, simulated in (("macmon", True), ("mock", False), ("mock", None)):
+            s = json.loads(json.dumps(kept))
+            s["sampler"]["source"], s["own_tasks"]["simulated"] = source, simulated
+            (self.out / "session.json").write_text(json.dumps(s))
+            with self.subTest(source=source, simulated=simulated):
+                self.stopped("--match", "contains", "--rescore", words=("session.json contradicts itself", "new --out"))
+                self.assertIs(O.summarize(str(self.out), self.rows)["simulated"], True)
+
     def test_verdicts_of_another_check_or_edited_rows_are_refused(self):
         p = self.out / "blocks/m_1/m_1.own-tasks.serial.jsonl"
         text = p.read_text()

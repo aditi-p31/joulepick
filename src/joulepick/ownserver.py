@@ -1,6 +1,7 @@
 """`joulepick own-tasks --api openai`: a local server with the OpenAI chat completions interface.
 
-Written from the interface and tried against a stand-in server only. The class has the methods
+Written from the interface. It ran with one real server, llama-server of llama.cpp build b10434, on 2026-12-22,
+and otherwise against a stand-in. LM Studio, vLLM and other servers were not run. The class has the methods
 runner.run_block calls on ollama.Ollama. It reads no file size, no digest and no loaded size from the server and
 does not ask it to unload a model. Some servers have their own requests for this. They are not used here.
 """
@@ -50,6 +51,7 @@ def named_sizes(models):
 class OpenAIClient(Ollama):
     def __init__(self, url):
         self.host = base_url(url)
+        self.fingerprints = []             # every system_fingerprint the replies carried, once each. None: a reply had none
 
     def version(self):
         return None
@@ -82,6 +84,10 @@ class OpenAIClient(Ollama):
         r = self.api("/chat/completions", {"model": model, "messages": [{"role": "user", "content": prompt}],
                                            "stream": False, "temperature": 0.0, "seed": seed, "max_tokens": max_tokens})
         wall = time.monotonic() - t0
+        said = r.get("system_fingerprint") if isinstance(r, dict) else None
+        said = said[:200] if isinstance(said, str) and said.strip() else None
+        if said not in self.fingerprints:
+            self.fingerprints.append(said)
         try:
             message, why = r["choices"][0]["message"], r["choices"][0]["finish_reason"]
             text, tools = message.get("content"), message.get("tool_calls")

@@ -95,6 +95,105 @@ class Notes(Case):
         self.assertIn(O.SIMULATED, (self.out / "results/own_tasks_report.md").read_text())
 
 
+class ShortTasks(Case):
+    """The simulated meter gives one reading per 20 ms. Every task here draws 50 W above idle."""
+
+    def one(self, seconds, *args, **more):
+        n = len(seconds)
+        r = self.report({"a:1": dict({"answers": "y" * n, "busy_w": 50.0, "task_s": seconds}, **more)}, *args, n=n)
+        with open(self.out / "results/own_tasks_per_task.csv", newline="") as f:
+            return r, r["files"]["a:1"], list(csv.DictReader(f))
+
+    def test_all_tasks_long(self):
+        r, f, rows = self.one([0.1] * 12, "--budget-gb", "2")
+        self.assertEqual((f["tasks_without_reading"], f["meter_readings"]), (0, 60))
+        self.assertEqual({(x["meter_readings"], x["no_meter_reading"]) for x in rows}, {("5", "0")})
+        self.assertEqual(r["budgets"][0]["file"], "a:1")
+        self.assertNotIn("meter reading", self.text)
+        self.assertNotIn("*", self.text)
+        _, f, _ = self.one([0.05] * 12)                                  # long enough each, few readings in all
+        self.assertIn("all tasks together last about 30 meter readings, so the energy is rough", " ".join(f["notes"]))
+
+    def test_some_tasks_short(self):
+        r, f, rows = self.one([0.005] * 4 + [0.1] * 8, "--budget-gb", "2")
+        zero = [x for x in rows if x["no_meter_reading"] == "1"]
+        self.assertEqual(f["tasks_without_reading"], len(zero))
+        self.assertEqual(len(zero), 3)
+        for x, t in zip(rows, f["per_task"]):
+            self.assertEqual(int(x["meter_readings"]), t["meter_readings"])
+            self.assertEqual(x["no_meter_reading"], str(int(t["meter_readings"] == 0)))
+            self.assertEqual(x["joules"] == "0.000000", x["no_meter_reading"] == "1")
+        self.assertEqual(sum(t["meter_readings"] for t in f["per_task"]), f["meter_readings"])
+        note = next(n for n in f["notes"] if "meter reading" in n)
+        self.assertTrue(note.startswith("3 of 12 tasks (25%) had no meter reading of their own, so their 0 J is not a measurement"))
+        self.assertIn(f"rests on {f['meter_readings']} readings in all, which is few, so it is rough too", note)
+        self.assertNotIn("all tasks together last about", self.text)              # one note, not two
+        d = r["budgets"][0]
+        self.assertEqual(d["file"], "a:1")
+        self.assertIn("tasks without a meter reading of their own, so the energy is rough: a:1 3 of 12 tasks", d["cautions"])
+        row = next(x for x in self.text.splitlines() if x.startswith("a:1 "))
+        self.assertRegex(row, r"\d\* +[\d.]+\* +1\.00\*")                    # the mark stands beside the figures
+        self.assertIn("* rough: tasks without a meter reading of their own (a:1: 3 of 12)", self.text)
+
+    def test_most_tasks_short_withholds_the_decision(self):
+        r, f, _ = self.one([0.005] * 40 + [0.1] * 12, "--budget-gb", "0.5,2")
+        self.assertGreater(2 * f["tasks_without_reading"], 52)
+        self.assertIn("which is few", " ".join(self.one([0.005] * 40)[1]["notes"]))
+        none, d = r["budgets"]
+        self.assertEqual((none["file"], none["withheld_because"]), (None, "no file fits"))
+        self.assertEqual((d["file"], d["withheld_because"]), (None, "more than half of the tasks had no meter reading of their "
+                                                              f"own (a:1: {f['tasks_without_reading']} of 52 tasks)"))
+        half = self.one([0.005] * 8 + [0.1] * 4, "--budget-gb", "2")               # exactly half still gets one
+        self.assertEqual((half[1]["tasks_without_reading"], half[0]["budgets"][0]["file"]), (6, "a:1"))
+
+    def test_the_file_energy_is_not_lower_because_tasks_are_short(self):
+        """Tasks that follow each other: a reading always falls into one of them. Only the ends can be missed."""
+        for seconds in (0.003, 0.005, 0.011, 0.02, 0.1):
+            with self.subTest(seconds=seconds):
+                n = round(1.2 / seconds)
+                _, f, _ = self.one([seconds] * n)
+                self.assertAlmostEqual(f["energy_j"], 50.0 * seconds * n, delta=2 * 50.0 * F.STEP)
+
+    def test_readings_between_two_tasks_are_named(self):
+        _, f, _ = self.one([0.005] * 60, gap_s=0.004)
+        self.assertRegex(" ".join(f["notes"]), r"\d+ more fell between two tasks and are not counted, so the energy of the file "
+                                               "is counted too low")
+        self.assertLess(f["energy_j"], 0.75 * 50.0 * 0.005 * 60)
+        self.one([0.005] * 60)
+        self.assertNotIn("fell between two tasks", self.text)
+
+    def test_tasks_with_one_reading_each_get_a_note(self):
+        """No task is without a reading, so the other note does not appear. One reading does not resolve a task."""
+        r, f, rows = self.one([F.STEP] * 60, "--budget-gb", "2")
+        self.assertEqual(f["tasks_without_reading"], 0)
+        single = sum(1 for x in rows if x["meter_readings"] == "1")
+        self.assertGreater(2 * single, 60)
+        self.assertIn(f"{single} of 60 tasks had only one meter reading, so joules per task and the 95% interval are rough",
+                      f["notes"])
+        self.assertEqual(r["budgets"][0]["file"], "a:1")                         # the decision stays: the file total is sound
+        self.assertNotIn("had no meter reading of their own", self.text)
+        self.one([5 * F.STEP] * 12)
+        self.assertNotIn("only one meter reading", self.text)
+
+    def test_readings_between_two_tasks_are_named_when_every_task_has_a_reading(self):
+        _, f, _ = self.one([1.2 * F.STEP] * 60, gap_s=F.STEP)
+        self.assertEqual(f["tasks_without_reading"], 0)
+        self.assertRegex(" ".join(f["notes"]), r"\d+ meter readings fell between two tasks and are not counted, so the energy "
+                                               "of the file is counted too low")
+        self.assertLess(f["energy_j"], 0.75 * 50.0 * 1.2 * F.STEP * 60)
+        self.one([1.2 * F.STEP] * 60)
+        self.assertNotIn("fell between two tasks", self.text)
+
+    def test_counts_of_an_energy_counter(self):
+        """NVML format. A task without a reading gets an interpolated figure, which the note names."""
+        bdir = self.root / "blocks/a_1"
+        bdir.mkdir(parents=True)
+        (bdir / "power.jsonl").write_text("".join(json.dumps({"t": i / 10, "e_mj": 1000 * i}) + "\n" for i in range(11)))
+        mets = [{"task_id": t, "ts": z, "wall_s": z - a} for t, a, z in (("x", 0.12, 0.18), ("y", 0.19, 0.45), ("z", 0.45, 0.55))]
+        self.assertEqual(O.reading_counts(str(self.root), "a:1", "counter", mets), ({"x": 0, "y": 3, "z": 1}, 0))
+        self.assertIn("interpolated between two readings", O.reading_note("counter", 3, 1, 4, 0))
+
+
 class Budget(Case):
     MODELS = {"small:1": {"answers": "y" * 7 + "n" * 5, "gb": 1.0, "busy_w": 2.0},
               "mid:1": {"answers": "y" * 9 + "n" * 3, "gb": 2.0, "busy_w": 9.0},
@@ -241,8 +340,9 @@ class Files(Case):
 class OtherServer(Case):
     """--api openai against a stand-in. No llama.cpp, LM Studio or vLLM was run."""
 
-    def serve(self, busy, answer="yes", why="stop", special=None):
-        """special: {prompt: (message, finish reason)} for replies that differ from the usual one."""
+    def serve(self, busy, answer="yes", why="stop", special=None, fingerprints=()):
+        """special: {prompt: (message, finish reason)} for replies that differ from the usual one.
+        fingerprints: the system_fingerprint of each reply in turn, the last one repeated. Without it replies have none."""
         self.bodies, outer = [], self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -269,7 +369,9 @@ class OtherServer(Case):
                 time.sleep(0.1)
                 busy.set(-1)
                 message, end = (special or {}).get(body["messages"][0]["content"], ({"content": answer}, why))
-                self.reply({"model": "whatever", "choices": [{"message": dict({"role": "assistant"}, **message),
+                n = len(outer.bodies) - 1
+                extra = {"system_fingerprint": fingerprints[min(n, len(fingerprints) - 1)]} if fingerprints else {}
+                self.reply({**extra, "model": "whatever", "choices": [{"message": dict({"role": "assistant"}, **message),
                                                               "finish_reason": end}],
                             "usage": {"completion_tokens": 5, "prompt_tokens": 7}})
         s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -278,17 +380,17 @@ class OtherServer(Case):
         self.addCleanup(s.shutdown)
         return f"http://127.0.0.1:{s.server_address[1]}/v1"
 
-    def go(self, *models, meter=P.MockSampler, **server):
+    def go(self, *models, meter=P.MockSampler, url=None, **server):
         class Meter(meter):
             name = "fakemeter"
 
             def describe(self):
                 return dict(super().describe(), source=self.name)
-        busy = P.Busy()
+        busy = self.busy = self.busy if url else P.Busy()           # url: the server of the command before
         tasks = self.root / "tasks.jsonl"
         tasks.write_text("".join(json.dumps({"id": i, "prompt": "p " + i, "reference": "yes"}) + "\n" for i in "ab"))
         a = O.parse([*models, "--tasks", str(tasks), "--match", "exact", "--api", "openai", "--base-url",
-                     self.serve(busy, **server) + "/", "--out", str(self.root / "run"), "--allow-battery",
+                     url or self.serve(busy, **server) + "/", "--out", str(self.root / "run"), "--allow-battery",
                      "--budget-gb", "2", "--max-tokens", "50"])
         a.idle_s, a.cooldown_s, a.retry_wait_s = 0.3, 0, 0.1
         with patch.object(O.P, "build", return_value=Meter(busy)), patch.object(O.runner, "live_probe", return_value="fake"), \
@@ -310,6 +412,48 @@ class OtherServer(Case):
                          [("/v1/chat/completions", "org/a", "Hi", 1), ("/v1/chat/completions", "org/a", "p a", 50),
                           ("/v1/chat/completions", "org/a", "p b", 50)])
         self.assertEqual((self.bodies[1][1]["temperature"], self.bodies[1][1]["seed"]), (0.0, 42))
+
+    def recorded(self, r):
+        """The field of the JSON result, checked against session.json."""
+        s = json.loads((self.root / "run/session.json").read_text())
+        self.assertEqual(s["own_tasks"]["server_reported_fingerprints"], r["server_reported_fingerprints"])
+        return r["server_reported_fingerprints"]
+
+    def test_the_fingerprint_of_the_replies_is_recorded(self):
+        r = self.go("org/a", "b", fingerprints=["b1-c0ffee"])
+        self.assertEqual(self.recorded(r), {"org/a": ["b1-c0ffee"], "b": ["b1-c0ffee"]})
+        head = self.text.split("Notes:")[0]
+        self.assertIn("\nServer: system_fingerprint b1-c0ffee (reported by the server in its replies, not checked)\n", head)
+        self.assertEqual({p for p, _ in self.bodies}, {"/v1/chat/completions"})    # nothing new is asked
+        self.assertEqual(len(self.bodies), 6)                                     # a load and two tasks per model
+
+    def test_replies_without_a_fingerprint(self):
+        for given in ((), [None], [7], [""]):
+            with self.subTest(given=given):
+                shutil.rmtree(self.root / "run", ignore_errors=True)
+                self.assertEqual(self.recorded(self.go("org/a", fingerprints=given)), {"org/a": [None]})
+                self.assertIn("Server: its replies carried no system_fingerprint, so this report cannot say which server it was",
+                              self.text)
+
+    def test_a_fingerprint_that_changes(self):
+        r = self.go("org/a", "b", fingerprints=["one", "one", "one", "one", "two\x1b[2J"])
+        self.assertEqual(self.recorded(r), {"org/a": ["one"], "b": ["one", "two\x1b[2J"]})
+        self.assertIn("system_fingerprint one, two\\x1b[2J (reported by the server in its replies, not checked). It changed "
+                      "during the run", self.text)
+        shutil.rmtree(self.root / "run")
+        self.assertEqual(self.recorded(self.go("org/a", fingerprints=["one", None])), {"org/a": ["one", None]})
+        self.assertIn("system_fingerprint one, none (reported", self.text)
+
+    def test_a_continued_run_keeps_the_fingerprints_of_finished_models(self):
+        self.go("org/a", fingerprints=["one", "one", "one", "two"])
+        url = json.loads((self.root / "run/session.json").read_text())["settings"]["base_url"]
+        r = self.go("org/a", "b", url=url)
+        self.assertEqual(self.recorded(r), {"org/a": ["one"], "b": ["two"]})
+        self.assertIn("system_fingerprint one, two (reported", self.text)
+
+    def test_a_folder_from_before_the_record(self):
+        self.assertIn("no system_fingerprint was recorded", O.server_line(None, ["a"]))
+        self.assertIn("None was recorded for b", O.server_line({"a": ["one"]}, ["a", "b"]))
 
     def test_a_reply_without_finished_text_stops_the_file(self):
         with self.assertRaisesRegex(SystemExit, "org/a: the server failed to load the model: .*finish_reason 'tool_calls'"):
@@ -438,7 +582,9 @@ class Guide(Case):
                 if "own-tasks" in line and f != GUIDE:
                     self.assertNotIn("0.1.0", line)
         self.assertNotIn("0.1.0", text)
-        self.assertIn("a measured run is pending", text)
+        self.assertNotIn("a measured run is pending", text)
+        self.assertIn("ran twice with real models and a real meter, on 2026-12-22, on a machine that was not quiet", text)
+        self.assertIn("`session.json` holds the full path of the meter program", text)
         for f in (GUIDE, *(ROOT / "src/joulepick").glob("own*.py"), *(ROOT / "tests").glob("*own_tasks*.py")):
             self.assertNotRegex(f.read_text(encoding="utf-8"), "[\u2013\u2014]", str(f))
 
