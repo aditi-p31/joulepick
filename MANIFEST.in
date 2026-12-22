@@ -3,3 +3,5 @@ include examples/repeat_demo.py
 include examples/paired_csv.py
 include examples/score.Dockerfile
 include tests/__init__.py
+include CHANGELOG.md
+include CITATION.cff

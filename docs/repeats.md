@@ -97,7 +97,7 @@ With this checkout installed, prepare your usual Ollama models and energy meter.
 
 To resume an interrupted run, use the original JoulePick version, command and output directory, including `--defer-scoring` if you used it originally. The measurement ID includes the tool version. After upgrading, start in a new directory to avoid combining passes from different versions.
 
-Starting with `0.1.1.dev2`, each Ollama chat reply must identify the requested model, contain assistant text and end with `done: true` and a reason of `stop` or `length`. A token cap is a measured outcome under the fixed generation budget. A failed reply is retried once. A second failure stops that block. Retried requests prevent a recommendation.
+Starting with version 0.1.1, each Ollama chat reply must identify the requested model, have an assistant message with a text field (it can be empty) and end with `done: true` and a reason of `stop` or `length`. A token cap is a measured outcome under the fixed generation budget. A failed reply is retried once. A second failure stops that block. Retried requests prevent a recommendation.
 
 The repeat commands reject contradictory saved metadata with exit 2. Older metrics that lack completion, role or model evidence remain readable for descriptive analysis only. A verdict cannot restore those fields. Measure both files again in a fresh directory before relying on a recommendation. The historical `report` calculation remains unchanged.
 

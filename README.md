@@ -12,6 +12,12 @@ It runs Ollama models on a Mac with Apple Silicon or on Linux with an NVIDIA GPU
 
 The method comes from the paper "Choosing Quantized Code LLMs by File Size and Energy per Solved Task" (Patodiya, [arXiv:2611.17605](https://arxiv.org/abs/2611.17605)), which joulepick's messages call P1.
 
+## If you have version 0.1.0
+
+Upgrade to 0.1.1. Finish any run you started with 0.1.0 first, because 0.1.1 does not continue it. Then run `pip install --upgrade joulepick`.
+
+Version 0.1.1 fixes cases in which a report of 0.1.0 can be wrong or can lack a warning. The [changelog](https://github.com/aditi-p31/joulepick/blob/main/CHANGELOG.md) lists each case with its condition. The [release notes](https://github.com/aditi-p31/joulepick/blob/main/docs/release-notes-0.1.1.md) say how to check a run folder made with 0.1.0.
+
 ## Compare two files from a saved CSV
 
 From this source checkout with Python 3.9 or newer, try the paper's data. The command uses only the standard library and JoulePick's local source. No installation, model, scoring or upload is needed.
@@ -24,7 +30,7 @@ The two files solve 366 and 363 tasks. The difference of three hides 48 tasks so
 
 ### Export a saved run for review
 
-Use this source preview (`0.1.1.dev9`) with a finished, immutable copy of a run graded on pass 1. For deferred scoring follow the [repeat workflow](docs/repeats.md). Keep paths, exports and logs private. A normal in-place `report` can leave previous or partly replaced files after a failure. Earlier versions could also interpret brackets in a run name as a pattern and read a neighboring folder. Regenerate from the original logs.
+Use version 0.1.1 or newer with a finished, immutable copy of a run graded on pass 1. For deferred scoring follow the [repeat workflow](https://github.com/aditi-p31/joulepick/blob/main/docs/repeats.md). Keep paths, exports and logs private. A normal in-place `report` can leave previous or partly replaced files after a failure. Earlier versions could also interpret brackets in a run name as a pattern and read a neighboring folder. Regenerate from the original logs.
 
 From a trusted checkout, set `RUN` to the run folder. Set `ATTEMPT` to a new directory name in an existing private workspace outside the run and `RECEIPT` to a separate new private file path. Use unique names for every retry. In a POSIX shell run the following.
 
@@ -85,11 +91,11 @@ With `nvml` or `mockctr`, idle subtraction can leave a task below zero. The comp
 
 JoulePick 0.1.0 can write `mock` with kind `counter` in a simulated counter run. The pair reader stops on that conflict. Keep the old logs and use a new output directory for a new simulation with a corrected build. Never present simulated results as hardware measurements.
 
-Review duplicate verdicts, contradictory dataset labels and grades outside measured tasks. For duplicate grades the preview displays the last row for historical consistency. Resolve the underlying records before relying on those totals. A CSV and an old report cannot recover discarded verdicts.
+Review duplicate verdicts, contradictory dataset labels and grades outside measured tasks. For duplicate grades the report displays the last row for historical consistency. Resolve the underlying records before relying on those totals. A CSV and an old report cannot recover discarded verdicts.
 
-The preview also checks whether each file completed its planned passes with the same measured tasks. Before comparing files it also requires matching dataset and task IDs across files. A partial repeat can reverse a ranking. The report leaves out unusable passes and flags affected budgets. It excludes a file if pass 1 is unusable. Check `files.<tag>.passes_complete` in `result.json` and the `complete` column in `per_file_summary.csv`. The latter also requires reliable pass 1 grades. Neither establishes repeat correctness. Use the repeat workflow below to check answers across passes. Historical runs without a repeat count or setup IDs cannot establish that all planned measurements came from the same setup.
+The report also checks whether each file completed its planned passes with the same measured tasks. Before comparing files it also requires matching dataset and task IDs across files. A partial repeat can reverse a ranking. The report leaves out unusable passes and flags affected budgets. It excludes a file if pass 1 is unusable. Check `files.<tag>.passes_complete` in `result.json` and the `complete` column in `per_file_summary.csv`. The latter also requires reliable pass 1 grades. Neither establishes repeat correctness. Use the repeat workflow below to check answers across passes. Historical runs without a repeat count or setup IDs cannot establish that all planned measurements came from the same setup.
 
-After an interrupted run, inspect any **malformed grading lines** warning. A resume can append a new verdict after an incomplete line. Even with all task counts present, that earlier line can hide conflicting evidence. The preview ignores unreadable rows when calculating totals and withholds valid labels for affected budgets. Keep the original logs and verify the grades against a trusted copy before deciding. A complete final verdict without a trailing newline remains readable.
+After an interrupted run, inspect any **malformed grading lines** warning. A resume can append a new verdict after an incomplete line. Even with all task counts present, that earlier line can hide conflicting evidence. The report ignores unreadable rows when calculating totals and withholds valid labels for affected budgets. Keep the original logs and verify the grades against a trusted copy before deciding. A complete final verdict without a trailing newline remains readable.
 
 The Holm adjustment uses every pair of files in the analysis, including files larger than the current budget. Doubtful grades in any of them withhold the adjusted value, evidence label and energy advice for comparisons with a runner-up. The raw pair statistic and rankings remain for diagnosis. A budget with only one eligible file still uses its own eligibility checks. The paired CSV example only describes the selected two files. Matching their counts cannot validate the whole comparison.
 
@@ -121,18 +127,18 @@ Exit 0 means the selected pair was checked. Read `export/results/report.md` priv
 
 ## Try the repeat comparison offline
 
-The published 0.1.0 package supports `joulepick p1-check`. The repeat commands require this source preview. To check a saved run without installing dependencies, run the following from the trusted checkout in a POSIX shell. The first line should print `joulepick 0.1.1.dev9`.
+Version 0.1.0 supports `joulepick p1-check`. The repeat commands require version 0.1.1 or newer. To check a saved run without installing dependencies, run the following from the trusted checkout in a POSIX shell. The first line should print `joulepick 0.1.1`.
 
 ```sh
 PYTHONPATH=src python3 -BS -m joulepick --version
 PYTHONPATH=src python3 -BS -m joulepick repeat-check /path/to/run
 ```
 
-For the preview CLI, install the checkout in a fresh virtual environment with `python3 -m pip install .`. The example scripts stay in the source tree. The regular install instructions below select the published package.
+To use the CLI from the checkout, install it in a fresh virtual environment with `python3 -m pip install .`. The example scripts stay in the source tree. The regular install instructions below select the published package.
 
 Run `python3 examples/repeat_demo.py` from this checkout with Python 3.9+. Two synthetic files swap places on a second pass. See which tasks changed, total joules per successful attempt, and why the tool withholds a recommendation. This example uses only the standard library and precomputed outcomes.
 
-Before scoring, run `joulepick repeat-check RUN_DIR` to count distinct answers and see whether the measurements rule out a recommendation. Use `repeat-report --require-recommendation` in a job that needs an actionable result at every requested size. The [repeat guide](docs/repeats.md) explains the exit codes and how to measure with `--defer-scoring` to keep generated code execution off the measurement machine.
+Before scoring, run `joulepick repeat-check RUN_DIR` to count distinct answers and see whether the measurements rule out a recommendation. Use `repeat-report --require-recommendation` in a job that needs an actionable result at every requested size. The [repeat guide](https://github.com/aditi-p31/joulepick/blob/main/docs/repeats.md) explains the exit codes and how to measure with `--defer-scoring` to keep generated code execution off the measurement machine.
 
 ### Which output can a job use?
 
@@ -140,7 +146,7 @@ Before scoring, run `joulepick repeat-check RUN_DIR` to count distinct answers a
 |---|---|
 | `picks.csv` or `result.json` from `report` | `pick` is first by the historical rule. It can name a file with zero solves and an empty `not_valid_because` list. Parse CSV `pick_solved` as a count. The string `"0"` is nonempty. |
 | Paired CSV example | Exit 0 means a descriptive comparison ran. Check the numeric solve counts and missing costs. A pair can pass these checks with zero solves. |
-| `repeat-report` | Use the [private job](docs/repeats.md#run-a-private-review-job) with complete measurements and trusted verdicts. Require success for every requested budget and read `recommendation`. Never substitute a pick or `observed_leader` for a null result. |
+| `repeat-report` | Use the [private job](https://github.com/aditi-p31/joulepick/blob/main/docs/repeats.md#run-a-private-review-job) with complete measurements and trusted verdicts. Require success for every requested budget and read `recommendation`. Never substitute a pick or `observed_leader` for a null result. |
 
 If you have only historical exports, keep the comparison descriptive. A significant lead on pass 1 can reverse on a later pass.
 
@@ -228,7 +234,7 @@ Run the full suite (all 542 tasks of HumanEval+ and MBPP+, as in the paper). On 
 joulepick run --suite full --out my-run qwen2.5-coder:1.5b-instruct-q4_K_M qwen2.5-coder:3b-instruct-q4_K_M
 ```
 
-A run can be stopped and started again with the same command. Files already finished are skipped, and a file that was pulled again since it was measured is measured again. If a run stops on an error, the files finished so far are still scored and reported.
+A run can be stopped and started again with the same command and the same JoulePick version. Files already finished are skipped, and a file that was pulled again since it was measured is measured again. If a run stops on an error, the files finished so far are still scored and reported.
 
 To try the whole pipeline without a model or a power meter, use the mock mode. It uses a stand-in server and simulated power, and the scoring is real:
 
@@ -238,7 +244,7 @@ joulepick run --mock --out mock-run
 
 ## Example output
 
-This is an example run, not a result of the paper: the quick suite (50 tasks, one pass) on two small files, on a MacBook Air M2 in December 2026. It shows what the report looks like. Fifty tasks are a screening run, and the notes at the end show the kind of thing joulepick flags (here the 1.5B file slowed down during the run; its power log shows the GPU clock falling from about 1,400 to about 500 MHz).
+This is an example run, not a result of the paper: the quick suite (50 tasks, one pass) on two small files, on a MacBook Air M2 in December 2026. It shows the report of version 0.1.0. Version 0.1.1 adds the columns "file bytes" and "loaded bytes" and changes some of the lines around the tables. Fifty tasks are a screening run, and the notes at the end show the kind of thing joulepick flags (here the 1.5B file slowed down during the run; its power log shows the GPU clock falling from about 1,400 to about 500 MHz).
 
 ```
 $ joulepick run qwen2.5-coder:0.5b-instruct-q4_K_M qwen2.5-coder:1.5b-instruct-q4_K_M   (other options left out)
@@ -302,7 +308,7 @@ Before any measurement, joulepick scores the reference solutions of the selected
 - Close other apps and keep the machine idle during the run.
 - Compare files measured on the same machine in the same run, as ratios.
 - Use the quick suite to look around, and the full suite before you trust a pick. On 50 tasks most leads come out "unresolved" unless one file is clearly stronger, as in the example above: a lead can only be significant when the pick solves at least 6 tasks the runner-up does not, with none the other way.
-- For the full suite, add `--repeats 2`. The second pass runs the files in reverse order, which balances heat and order effects, and the historical report uses first-pass solves with mean energy. Use [the repeat workflow](docs/repeats.md) to check whether correctness changed across passes.
+- For the full suite, add `--repeats 2`. The second pass runs the files in reverse order, which balances heat and order effects, and the historical report uses first-pass solves with mean energy. Use [the repeat workflow](https://github.com/aditi-p31/joulepick/blob/main/docs/repeats.md) to check whether correctness changed across passes.
 
 ## What the paper found
 
