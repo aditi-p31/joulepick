@@ -396,7 +396,7 @@ To cite the software itself, for example the tool you measured with:
 }
 ```
 
-This DOI covers all versions and resolves to the newest one. Each version also has its own DOI on Zenodo; version 0.1.0 is [10.5281/zenodo.24956806](https://doi.org/10.5281/zenodo.24956806).
+This DOI covers all versions and resolves to the newest one. Each version also has its own DOI on Zenodo; version 0.1.1 is [10.5281/zenodo.25516402](https://doi.org/10.5281/zenodo.25516402) and version 0.1.0 is [10.5281/zenodo.24956806](https://doi.org/10.5281/zenodo.24956806).
 
 The paper's data: [Zenodo package](https://doi.org/10.5281/zenodo.24016482) (power logs and analysis script) and the [Hugging Face dataset](https://huggingface.co/datasets/aditiPatodiya/code-llm-gguf-energy-per-solve) (per-task results). `CITATION.cff` has the same information for GitHub's "Cite this repository" button.
 

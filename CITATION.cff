@@ -18,6 +18,9 @@ identifiers:
   - type: doi
     value: "10.5281/zenodo.24956806"
     description: "joulepick 0.1.0"
+  - type: doi
+    value: "10.5281/zenodo.25516402"
+    description: "joulepick 0.1.1"
 keywords:
   - energy per solved task
   - local LLM
