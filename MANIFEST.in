@@ -1,7 +1,9 @@
 include docs/repeats.md
+include docs/own-tasks.md
 include examples/repeat_demo.py
 include examples/paired_csv.py
 include examples/score.Dockerfile
 include tests/__init__.py
+include tests/own_tasks_folder.py
 include CHANGELOG.md
 include CITATION.cff

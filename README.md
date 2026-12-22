@@ -150,6 +150,10 @@ Before scoring, run `joulepick repeat-check RUN_DIR` to count distinct answers a
 
 If you have only historical exports, keep the comparison descriptive. A significant lead on pass 1 can reverse on a later pass.
 
+## Use your own tasks
+
+`joulepick own-tasks` measures energy per solved task on tasks you bring: a JSONL file with an id and a prompt per line, and a built-in or own check that decides whether one answer is right. It is in this source tree and in no published package, 0.1.1 included. It has been run with a simulated server and meter only (2026-12-22); a measured run is pending. See [the guide](https://github.com/aditi-p31/joulepick/blob/main/docs/own-tasks.md).
+
 ## Why count energy per solved task
 
 A developer running a code assistant on a laptop downloads one model file, and local inference moves the energy of every request onto that machine. A developer pays for working code, so the cost is counted per solved task. A file that is cheap per token can still be expensive per solved task if it gets many tasks wrong.

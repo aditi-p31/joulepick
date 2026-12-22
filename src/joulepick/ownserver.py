@@ -1,0 +1,106 @@
+"""`joulepick own-tasks --api openai`: a local server with the OpenAI chat completions interface.
+
+Written from the interface and tried against a stand-in server only. The class has the methods
+runner.run_block calls on ollama.Ollama. It reads no file size, no digest and no loaded size from the server and
+does not ask it to unload a model. Some servers have their own requests for this. They are not used here.
+"""
+import ipaddress
+import math
+import time
+from urllib.parse import urlsplit
+
+from .ollama import Ollama, OllamaError
+
+
+def base_url(text):
+    """The checked address. The meter reads this computer, so the server must run on it."""
+    try:
+        u = urlsplit(text)
+        port_ok = u.port != 0
+        name = u.hostname or ""
+        local = name == "localhost" or ipaddress.ip_address(name).is_loopback
+    except ValueError:
+        port_ok = local = False
+        u = None
+    if not (u and port_ok and local and u.scheme == "http") or u.username or u.query or u.fragment:
+        raise ValueError("--base-url must be an http address on this computer, for example http://127.0.0.1:8080/v1. "
+                         "The meter reads this computer only")
+    return text.rstrip("/")
+
+
+def named_sizes(models):
+    """["name=1.9", "name"] -> {name: 1.9 or None}. The size is what the user calls the listed size, in GB."""
+    out = {}
+    for text in models:
+        name, eq, gb = text.rpartition("=")
+        try:
+            size = float(gb) if eq else None
+        except ValueError:
+            name, size = text, None                    # an "=" that belongs to the name
+        if not eq:
+            name = text
+        if not name or (size is not None and not (math.isfinite(size) and size > 0)):
+            raise ValueError(f"{text!r}: write a model as NAME or NAME=GB with a size above 0")
+        if name in out:
+            raise ValueError(f"the model {name} is named twice")
+        out[name] = size
+    return out
+
+
+class OpenAIClient(Ollama):
+    def __init__(self, url):
+        self.host = base_url(url)
+
+    def version(self):
+        return None
+
+    def tags(self):
+        r = self.api("/models", timeout=30)
+        try:
+            return {m["id"]: {"size": None, "digest": None, "details": {}} for m in r["data"]}
+        except (KeyError, TypeError) as e:
+            raise OllamaError(f"{self.host}/models: no list of models in the reply") from e
+
+    def ps(self):
+        return {}
+
+    def load(self, model, num_ctx=None, keep_alive=None):
+        """One request for one token, so that a server that loads on demand has the model in memory."""
+        t0 = time.monotonic()
+        self._ask(model, "Hi", 1, 42)                  # one token can end before any text, so the text is not looked at
+        return time.monotonic() - t0
+
+    def unload(self, model):
+        pass
+
+    def unload_all(self):
+        pass
+
+    def _ask(self, model, prompt, max_tokens, seed):
+        """One request. Returns (text or None, finish reason, reply, wall seconds)."""
+        t0 = time.monotonic()
+        r = self.api("/chat/completions", {"model": model, "messages": [{"role": "user", "content": prompt}],
+                                           "stream": False, "temperature": 0.0, "seed": seed, "max_tokens": max_tokens})
+        wall = time.monotonic() - t0
+        try:
+            message, why = r["choices"][0]["message"], r["choices"][0]["finish_reason"]
+            text, tools = message.get("content"), message.get("tool_calls")
+        except (KeyError, IndexError, TypeError, AttributeError) as e:
+            raise OllamaError("missing or invalid chat reply") from e
+        if not isinstance(text, (str, type(None))) or why not in ("stop", "length") or tools:
+            raise OllamaError(f"the reply has no finished text (finish_reason {why!r})")
+        return text, why, r, wall
+
+    def chat(self, model, prompt, max_tokens=768, num_ctx=None, seed=42):
+        """One request, returned with the field names of an Ollama reply. A reply that the token limit ended before
+        any text (a model that reasons first) is an empty answer that was cut off."""
+        text, why, r, wall = self._ask(model, prompt, max_tokens, seed)
+        if text is None and why == "length":
+            text = ""
+        if text is None:
+            raise OllamaError(f"the reply has no text (finish_reason {why!r})")
+        usage = r.get("usage")
+        counts = [usage.get(k) if isinstance(usage, dict) else None for k in ("completion_tokens", "prompt_tokens")]
+        out, inp = (c if type(c) is int and c >= 0 else None for c in counts)
+        return {"model": model, "message": {"role": "assistant", "content": text}, "done": True, "done_reason": why,
+                "eval_count": out, "prompt_eval_count": inp}, wall

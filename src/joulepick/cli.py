@@ -158,7 +158,8 @@ def cmd_p1check(a):
 def parser():
     p = argparse.ArgumentParser(
         prog="joulepick",
-        description="Measure energy per solved coding task for local model files and pick one per size budget.")
+        description="Measure energy per solved coding task for local model files and pick one per size budget.",
+        epilog="On your own tasks instead of a benchmark: joulepick own-tasks --help")
     p.add_argument("--version", action="version", version=f"joulepick {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -244,7 +245,17 @@ def parser():
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["own-tasks"]:              # its own parser, so the existing help pages stay as they are
+        from .owntasks import main as own_tasks
+        return own_tasks(argv[1:])
     a = parser().parse_args(argv)
+    folder = a.out if a.cmd == "run" else getattr(a, "run_dir", None)
+    from .ownchecks import is_own_tasks_folder
+    if folder is not None and is_own_tasks_folder(folder):
+        print(f"{a.cmd}: this folder holds a run on own tasks, not a benchmark run. See its results/own_tasks_report.md, "
+              "or repeat the own-tasks command to write the report again.", file=sys.stderr)
+        return 2
     if a.cmd in ("run", "report", "repeat-report"):
         if a.budgets is None:
             a.budgets = DEFAULT_BUDGETS_GB

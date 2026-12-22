@@ -5,6 +5,8 @@ build/
 dist/
 .venv/
 joulepick-run/
+joulepick-own-run/
+joulepick-own-mock/
 mock-run/
 repeat-demo/
 mac-check/
