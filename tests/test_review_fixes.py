@@ -189,11 +189,11 @@ class ShouldFix(Tmp):
         self.assertIn("were retried", txt)
 
     def test_s1_timeouts_become_ollama_errors(self):
-        srv = MockOllama(P.Busy(), {}, {}).start()
+        srv = MockOllama(P.Busy(), {}, {}, {LARGE: dict(MOCK_MODELS[LARGE], delay_s=30)}).start()
         try:
             c = Ollama(srv.host)
             body = {"model": LARGE, "messages": [{"role": "user", "content": "```python\nx\n```"}]}
-            with self.assertRaises(OllamaError) as cm:        # the answer takes 0.3 s, the client waits 0.05 s
+            with self.assertRaises(OllamaError) as cm:        # the answer takes 30 s, the client waits 0.05 s
                 c.api("/api/chat", body, timeout=0.05)
             self.assertIn("timed out", str(cm.exception))
         finally:

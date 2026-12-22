@@ -93,9 +93,9 @@ Treat the result as a candidate for review. Verify the run, verdicts and model d
 
 ## Use a measured run
 
-With this checkout installed, prepare your usual Ollama models and energy meter. For a new run, choose a **new directory outside the checkout**.
+With this checkout installed, prepare your usual Ollama models and energy meter. Ollama must run on this computer (`--host`, or `OLLAMA_HOST`), because the meter reads this computer only. An address on another computer stops the run before anything is measured. For a new run, choose a **new directory outside the checkout**.
 
-To resume an interrupted run, use the original JoulePick version, command and output directory, including `--defer-scoring` if you used it originally. The measurement ID includes the tool version. After upgrading, start in a new directory to avoid combining passes from different versions.
+To resume an interrupted run, use the original JoulePick version, command and output directory, including `--defer-scoring` if you used it originally. The measurement ID includes the tool version. After upgrading, start in a new directory to avoid combining passes from different versions. The ID also includes the Ollama address. A resumed directory keeps the spelling it was started with when both spellings name the same address, for example `0.0.0.0:11434` and `127.0.0.1:11434`.
 
 Starting with version 0.1.1, each Ollama chat reply must identify the requested model, have an assistant message with a text field (it can be empty) and end with `done: true` and a reason of `stop` or `length`. A token cap is a measured outcome under the fixed generation budget. A failed reply is retried once. A second failure stops that block. Retried requests prevent a recommendation.
 

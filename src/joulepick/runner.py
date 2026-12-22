@@ -10,7 +10,6 @@ Run folder:
   blocks/<slug>/<slug>.<ds>.samples.jsonl / .metrics.jsonl / .serial.jsonl   P1's file formats
   results/                          per_task_energy.csv, per_file_summary.csv, picks.csv, report.md, result.json
 """
-import fcntl
 import hashlib
 import json
 import os
@@ -28,7 +27,20 @@ from . import select as S
 from . import tasks as T
 from .analyze import slug
 from .energy import read_jsonl
-from .ollama import Ollama, OllamaError, metrics_row, normalize
+from .mockollama import MOCK_MODELS, MockOllama
+from .ollama import Ollama, OllamaError, metrics_row, normalize, ollama_address
+
+try:
+    import fcntl
+except ImportError:                            # Windows
+    fcntl = None
+
+
+def need_unix():
+    if fcntl is None:
+        print("JoulePick does not run on Windows: it locks a run folder with a Unix call (fcntl), and it reads no energy "
+              "meter there. Use macOS or Linux.", file=sys.stderr)
+        raise SystemExit(2)
 
 
 def log(msg):
@@ -156,7 +168,8 @@ class Lock:
 
 
 def preflight(client, sampler, scorer, models, task_list, args, old=None):
-    """Checks that stop a run before any measurement. Returns (session info, warnings)."""
+    """Checks that stop a run before any measurement. Returns (session info, warnings).
+    With scorer None only the quick ones that print nothing: Ollama, the models, the meter program, the charger."""
     warn = []
     try:
         ollama_version = client.version()
@@ -166,12 +179,14 @@ def preflight(client, sampler, scorer, models, task_list, args, old=None):
     missing = [m for m in models if m not in have]
     if missing and not args.pull:
         raise SystemExit("These models are not on this machine:\n" + "\n".join(f"  ollama pull {m}" for m in missing)
-                         + "\njoulepick downloads nothing by itself; pull them first, or pass --pull.")
+                         + "\njoulepick downloads no model by itself; pull them first, or pass --pull.")
     try:
         sampler.check()
     except P.SamplerError as e:
         raise SystemExit(f"energy source: {e}")
     check_power_source(args)
+    if scorer is None:
+        return None
     log(f"energy source check: {live_probe(sampler, 0.5 if args.mock else 2.5)}")
     for m in missing:
         log(f"pulling {m} (asked for with --pull)")
@@ -361,6 +376,12 @@ def score_block(scorer, bdir):
 
 
 def run(args):
+    if not args.mock:
+        try:
+            Ollama(args.host).check_local()
+        except ValueError as e:
+            raise SystemExit(str(e))
+    scorer = None if os.path.exists(args.out) else scoring.Scorer()      # without EvalPlus no new folder is made
     os.makedirs(args.out, exist_ok=True)
     lock = Lock(os.path.join(args.out, ".lock"))
     mock = awake = None
@@ -373,31 +394,30 @@ def run(args):
                 raise SystemExit("resume with the original JoulePick version or choose a new --out folder")
             if old.get("defer_scoring") and not defer:
                 raise SystemExit("this run defers generated code execution, resume with --defer-scoring")
-        scorer = scoring.Scorer()
-        ids = {ds: scorer.ids(ds) for ds in args.datasets}
-        task_list = T.select(ids, args.suite, args.datasets, args.limit)
-        if args.mock:
-            from .mockollama import MockOllama
-            busy = P.Busy()
-            ref = {scorer.prompt(ds, t): (t, scorer.reference(ds, t)) for ds, t in task_list}
-            entry = {t: scorer.dataset(ds)[0][t]["entry_point"] for ds, t in task_list}
-            mock = MockOllama(busy, ref, entry).start()
-            client = Ollama(mock.host)
-            sampler = (P.MockCounterSampler if args.mock == "counter" else P.MockSampler)(busy)
-            models = [normalize(m) for m in (args.models or list(mock.models))]
-        else:
-            client = Ollama(args.host)
-            try:
-                sampler = P.build(args.energy, args.interval_ms, args.macmon)
-            except P.SamplerError as e:
-                raise SystemExit(f"energy source: {e}")
-            models = [normalize(m) for m in args.models]
+        scorer = scorer or scoring.Scorer()
+        models = [normalize(m) for m in (args.models or (list(MOCK_MODELS) if args.mock else []))]
         if not models:
             raise SystemExit("name at least one model, e.g. joulepick run qwen2.5-coder:1.5b qwen2.5-coder:3b")
         if len(set(models)) != len(models):
             raise SystemExit("a model is named twice")
         if args.reference and normalize(args.reference) not in models:
             raise SystemExit(f"--reference {args.reference} is not among the models")
+        if not args.mock:                      # what is quick to ask comes before the benchmark data is loaded
+            client = Ollama(args.host)
+            try:
+                sampler = P.build(args.energy, args.interval_ms, args.macmon)
+            except P.SamplerError as e:
+                raise SystemExit(f"energy source: {e}")
+            preflight(client, sampler, None, models, None, args)
+        ids = {ds: scorer.ids(ds) for ds in args.datasets}
+        task_list = T.select(ids, args.suite, args.datasets, args.limit)
+        if args.mock:
+            busy = P.Busy()
+            ref = {scorer.prompt(ds, t): (t, scorer.reference(ds, t)) for ds, t in task_list}
+            entry = {t: scorer.dataset(ds)[0][t]["entry_point"] for ds, t in task_list}
+            mock = MockOllama(busy, ref, entry).start()
+            client = Ollama(mock.host)
+            sampler = (P.MockCounterSampler if args.mock == "counter" else P.MockSampler)(busy)
         settings = {"suite": args.suite, "datasets": list(args.datasets), "limit": args.limit,
                     "max_tokens": args.max_tokens, "num_ctx": args.num_ctx, "seed": args.seed,
                     "idle_s": args.idle_s, "cooldown_s": args.cooldown_s, "n_tasks": len(task_list)}
@@ -408,6 +428,11 @@ def run(args):
                              "use a new --out folder")
         info, warn = preflight(client, sampler, scorer, models, task_list, args, old)
         if old:
+            # 0.1.1 stored the address as it was typed, and measurement_id includes it: another spelling of the same
+            # address is no change of the setup, so the folder keeps the one it has.
+            stored = old.get("ollama_host")
+            if isinstance(stored, str) and ollama_address(stored) == client.host:
+                info["ollama_host"] = stored
             for k in ("ollama_version", "evalplus_version"):
                 if old.get(k) != info.get(k):
                     warn.append(f"{k} changed between sessions of this run: {old.get(k)} then {info.get(k)}")

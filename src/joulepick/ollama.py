@@ -1,11 +1,15 @@
 """Minimal Ollama HTTP client. The chat request is P1's generate.py request, unchanged:
 the same instruction, greedy decoding (temperature 0, seed 42), 768 output tokens, 2048 context."""
 import http.client
+import ipaddress
 import json
 import os
+import re
+import socket
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 INSTRUCTION = (
     "Please provide a self-contained Python script that solves the following "
@@ -23,6 +27,57 @@ class OllamaError(RuntimeError):
     pass
 
 
+def ollama_address(text):
+    """The address to ask, read from --host or OLLAMA_HOST as Ollama reads OLLAMA_HOST (envconfig/config.go, Host and
+    ConnectableHost, read on 2026-12-22): quotes and spaces around it go. Without a scheme the port is 11434 unless
+    one is given, with http:// it is 80 and with https:// 443. A port that is none becomes that default. No host is
+    127.0.0.1, and 0.0.0.0 and :: (every address of the machine, for a server) become this computer."""
+    text = text.strip().strip("\"'").strip()
+    scheme, given, rest = text.partition("://")
+    if not given:
+        scheme, rest = ("https", "ollama.com:443") if text == "ollama.com" else ("http", text)
+    default = {"http": 80, "https": 443}.get(scheme, 11434) if given else 11434
+    hostport, slash, path = rest.partition("/")
+    m = re.fullmatch(r"(\[[^\[\]]*\]|[^:\[\]]*):([^:\[\]]*)", hostport)
+    host, port = (m.group(1), m.group(2)) if m else (hostport, None if given else str(default))
+    if port is not None and not (re.fullmatch(r"[0-9]{1,5}", port) and int(port) <= 65535):
+        port = str(default)
+    try:
+        ip = ipaddress.ip_address(host.strip("[]"))
+        host = ("127.0.0.1" if ip.version == 4 else "::1") if ip.is_unspecified else str(ip)
+        host = f"[{host}]" if ip.version == 6 else host
+    except ValueError:
+        host = host or "127.0.0.1"
+    return f"{scheme.lower()}://{host}{'' if port is None else ':' + port}{slash}{path}".rstrip("/")
+
+
+def on_this_computer(url):
+    """Whether the host of a URL is localhost or a loopback address. No name is looked up."""
+    try:
+        name = urlsplit(url).hostname or ""
+        return name == "localhost" or ipaddress.ip_address(name).is_loopback
+    except ValueError:
+        return False
+
+
+def local_address(text, name, example):
+    """The address without a slash at its end, or ValueError: the meter reads this computer, so the model server must
+    run on it. name: what the user set, for the message."""
+    try:
+        u = urlsplit(text)
+        good = u.port != 0 and u.scheme == "http" and on_this_computer(text) and not ("@" in u.netloc or u.query or u.fragment)
+    except ValueError:
+        good = False
+    if not good:
+        raise ValueError(f"{name} must be an http address on this computer, for example {example}. "
+                         "The meter reads this computer only")
+    return text.rstrip("/")
+
+
+# A request to this computer never goes through a proxy (http_proxy and the like, or the system settings of a Mac).
+DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def chat_complete(row, model):
     """Old metrics lack some fields. Never treat contradictory evidence as missing."""
     if (row.get("error") is not None or ("done" in row and row["done"] is not True)
@@ -36,24 +91,32 @@ def chat_complete(row, model):
 
 
 class Ollama:
-    def __init__(self, host=None):
-        self.host = (host or os.environ.get("OLLAMA_HOST") or "http://127.0.0.1:11434").rstrip("/")
-        if not self.host.startswith("http"):
-            self.host = "http://" + self.host
+    request_timeout = 600              # seconds to wait for a load or an answer
+    timeout_hint = ""                  # said after such a wait ran out
 
-    def api(self, path, payload=None, timeout=600):
+    def __init__(self, host=None):
+        self.host_from = "--host" if host else "OLLAMA_HOST"
+        self.host = ollama_address(host or os.environ.get("OLLAMA_HOST") or "")
+
+    def check_local(self):
+        """ValueError when the server is not on this computer."""
+        local_address(self.host, self.host_from, "http://127.0.0.1:11434")
+
+    def api(self, path, payload=None, timeout=None):
         req = urllib.request.Request(
             self.host + path,
             data=json.dumps(payload).encode() if payload is not None else None,
             headers={"Content-Type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            send = DIRECT.open if on_this_computer(self.host) else urllib.request.urlopen
+            with send(req, timeout=self.request_timeout if timeout is None else timeout) as r:
                 return json.loads(r.read() or b"{}")
         except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as e:
             # URLError (refused, HTTP error), socket timeout (an OSError), a dropped connection
             # (HTTPException) and a bad JSON body (ValueError) all mean the same thing to the caller
-            raise OllamaError(f"{self.host}{path}: {type(e).__name__}: {e}") from e
+            late = timeout is None and isinstance(getattr(e, "reason", e), socket.timeout)
+            raise OllamaError(f"{self.host}{path}: {type(e).__name__}: {e}{self.timeout_hint if late else ''}") from e
 
     def version(self):
         return self.api("/api/version", timeout=10).get("version")

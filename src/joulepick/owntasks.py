@@ -37,6 +37,7 @@ from . import select as S
 from .energy import assign, read_jsonl, windows
 from .ollama import Ollama, OllamaError, normalize
 from .ownchecks import MATCHES, BadInput, Check, describe, escaped, load_tasks, printable, short, valid_record
+from .ownserver import OpenAIClient, base_url, named_sizes, no_list
 
 DATASET = "own-tasks"
 SCHEMA, SCHEMA_VERSION = "joulepick-own-tasks", 1
@@ -44,6 +45,8 @@ NOT_A_BENCHMARK = ("These are the user's own tasks and the user's own check. The
                    "MBPP+ or other benchmark score and cannot be compared with the paper or with runs on other tasks.")
 SIMULATED = "SIMULATED (--mock): a stand-in server and a simulated meter. Not a measurement."
 DEFAULTS = {"max_tokens": 768, "num_ctx": 2048, "seed": 42}
+REQUEST_TIMEOUT_S, REQUEST_TIMEOUT_MAX_S = 600.0, 86400.0
+NO_DECISION = 3                                    # exit status of --require-decision
 EARLIER = "earlier_verdicts"
 log = runner.log
 
@@ -79,7 +82,7 @@ class PromptClient(Ollama):
         self.prompt = prompt
         return super().chat(model, prompt, *args, **kw)
 
-    def api(self, path, payload=None, timeout=600):
+    def api(self, path, payload=None, timeout=None):
         if path == "/api/chat":
             payload = dict(payload, messages=[{"role": "user", "content": self.prompt}])
         return super().api(path, payload, timeout)
@@ -88,7 +91,7 @@ class PromptClient(Ollama):
 class MockClient(Ollama):
     """--mock only. MockOllama reads the paper's prompt format and answers in a code block; take it off."""
 
-    def api(self, path, payload=None, timeout=600):
+    def api(self, path, payload=None, timeout=None):
         r = super().api(path, payload, timeout)
         if path == "/api/chat":
             text = r["message"]["content"]
@@ -106,22 +109,34 @@ class Prompts:
         return self.by_id[task_id]
 
 
+def power_source(args):
+    """"mains" or "battery" on a Mac. None: simulated, not a Mac, or it could not be read."""
+    if args.mock or platform.system() != "Darwin":
+        return None
+    return {True: "mains", False: "battery"}.get(runner.mac_on_ac())
+
+
+def doctor_command(args):
+    """`joulepick doctor` for this mode, with the options this command was given."""
+    given = [(k, getattr(args, k, None)) for k in ("energy", "macmon", "interval_ms", "host", "base_url")]
+    return "joulepick doctor --own-tasks" + "".join(
+        f" --{k.replace('_', '-')} {shlex.quote(str(v))}" for k, v in given if v not in (None, "auto"))
+
+
 def preflight(client, sampler, models, args, old=None, sizes=None):
     """The checks of runner.preflight that do not involve EvalPlus. Returns session fields.
     sizes: {model: GB or None} as the user wrote them, for --api openai."""
-    name = "Ollama" if sizes is None else "The server"
     try:
         version, have = client.version(), client.tags()
     except OllamaError as e:
-        raise SystemExit(f"{name} is not reachable at {client.host}"
-                         + (": start it with `ollama serve`" if sizes is None else "") + f".\n{e}")
+        raise SystemExit(f"{no_list(client, e, 'Ollama' if sizes is None else 'The server')}.\n{e}")
     missing = [m for m in models if m not in have]
     if missing and sizes is not None:
         raise SystemExit(f"the server at {client.host} does not list {', '.join(missing)}. "
                          f"It lists: {', '.join(have) or 'nothing'}")
     if missing:
         raise SystemExit("These models are not on this machine:\n" + "\n".join(f"  ollama pull {m}" for m in missing)
-                         + "\nown-tasks downloads nothing; pull them first.")
+                         + "\nown-tasks downloads no model; pull them first.")
     try:
         sampler.check()
     except P.SamplerError as e:
@@ -133,6 +148,9 @@ def preflight(client, sampler, models, args, old=None, sizes=None):
         warn.append("Low Power Mode is on; it slows the machine and changes energy")
     if old and old.get("ollama_version") != version:
         warn.append(f"ollama_version changed between sessions of this run: {old.get('ollama_version')} then {version}")
+    now = {"python": sys.version.split()[0], "platform": platform.platform()}
+    warn += [f"{k} changed between sessions of this run: {old.get(k)} then {v}" for k, v in now.items()
+             if old and old.get(k) != v]
     if sizes is not None:
         warn.append("JoulePick does not ask this server to unload a model, so a model that stays loaded is part of the "
                     "idle baseline and can slow the next one")
@@ -289,6 +307,7 @@ def open_folder(args, sha):
     if not (isinstance(own, dict) and own.get("schema") == SCHEMA and own.get("schema_version") == SCHEMA_VERSION
             and old.get("tool_version") == __version__ and valid_record(own.get("check"))
             and isinstance(own.get("server_reported_fingerprints") or {}, dict)
+            and isinstance(own.get("power_source") or {}, dict)
             and isinstance(own.get("earlier_checks"), list) and isinstance(old.get("settings"), dict)
             and all(isinstance(c, dict) and valid_record(c.get("check")) for c in own["earlier_checks"])
             and isinstance(old.get("sampler"), dict) and isinstance(old.get("models_order"), list)
@@ -372,7 +391,6 @@ def measure(args, tasks, sha, check, n_ref, old):
             models = [normalize(m) for m in (args.models or list(mock.models))]
         else:
             if args.api == "openai":
-                from .ownserver import OpenAIClient, named_sizes
                 sizes = named_sizes(args.models)
                 client, models = OpenAIClient(args.base_url), list(sizes)
             else:
@@ -381,6 +399,9 @@ def measure(args, tasks, sha, check, n_ref, old):
                 sampler = P.build(args.energy, args.interval_ms, args.macmon)
             except P.SamplerError as e:
                 raise SystemExit(f"energy source: {e}")
+        client.request_timeout = args.request_timeout
+        client.timeout_hint = (f". No reply came within {args.request_timeout:g} s. --request-timeout SECONDS sets another "
+                               "limit, and the finished files of the folder are kept")
         if len(set(models)) != len(models):
             raise SystemExit("a model is named twice")
         slugs = {A.slug(m) for m in models}
@@ -416,6 +437,8 @@ def measure(args, tasks, sha, check, n_ref, old):
                        "simulated": bool(args.mock), "tasks_file": os.path.basename(args.tasks), "tasks_sha256": sha,
                        "n_tasks": len(tasks), "reference_answers_checked": n_ref, "check": before["check"],
                        "earlier_checks": before["earlier_checks"]})
+        # {model: what the Mac ran on before and after its tasks}. A model measured earlier keeps its entry.
+        power = session["own_tasks"]["power_source"] = dict(before.get("power_source") or {})
         if sizes is not None:                      # {model: every value its replies carried, None for none}
             said = session["own_tasks"]["server_reported_fingerprints"] = dict(before.get("server_reported_fingerprints") or {})
         runner.write_json(os.path.join(args.out, "session.json"), session)
@@ -435,10 +458,13 @@ def measure(args, tasks, sha, check, n_ref, old):
                 runner.check_power_source(args)
                 if sizes is not None:
                     client.fingerprints = []
+                power[tag] = {"before": power_source(args), "after": None}
+                runner.write_json(os.path.join(args.out, "session.json"), session)
                 runner.run_block(client, sampler, Prompts(tasks), tag, task_list, bdir, session, args)
+                power[tag]["after"] = power_source(args)
                 if sizes is not None:
                     said[tag] = client.fingerprints
-                    runner.write_json(os.path.join(args.out, "session.json"), session)
+                runner.write_json(os.path.join(args.out, "session.json"), session)
             except SystemExit as e:                # finished files are still checked and reported below
                 stop = SystemExit(str(e).replace("Ollama failed", "the server failed")) if sizes is not None else e
                 break
@@ -486,6 +512,35 @@ def server_line(said, tags):
         line += (". It changed during the run, so the server or its settings may have changed, and the energy figures may "
                  "not belong to one server")
     return line
+
+
+def battery_note(source):
+    """The note for a model that was measured on battery power, as a list. source: its entry in power_source."""
+    when = [k for k in ("before", "after") if (source or {}).get(k) == "battery"]
+    return [f"the computer was on battery power {' and '.join(when)} the tasks of this model. That changes the power it "
+            "draws, so do not compare these figures with a measurement on mains power"] if when else []
+
+
+def environment(sess, simulated):
+    """The machine and the programs, from session.json: what a reader of a shared result needs. No host name, user or path."""
+    server = "stand-in (--mock)" if simulated else "Ollama"
+    if sess["settings"].get("api") == "openai":
+        server = "a server with the OpenAI chat completions interface"
+    return {"platform": sess.get("platform"), "machine": sess.get("machine"), "python": sess.get("python"),
+            "ram_bytes": sess.get("ram_bytes"),
+            "model_server": {"name": server, "version": sess.get("ollama_version")},
+            "meter": {k: sess["sampler"].get(k) for k in ("source", "version", "kind")}}
+
+
+def run_line(r):
+    """When, with which version and on what a run was made, for the head of the report."""
+    e = r["environment"]
+    ram, server = e["ram_bytes"], e["model_server"]
+    parts = [f"on {e['platform']}", f"{ram / 2 ** 30:.3g} GiB memory" if type(ram) is int else "memory not known",
+             f"Python {e['python']}"]
+    if not r["simulated"] and r["settings"].get("api") != "openai":        # the Server line has the other server
+        parts.append(f"{server['name']} {server['version'] or '(version not known)'}")
+    return "Run: " + escaped(f"started {r['started_at']} with JoulePick {r['tool_version']} " + ", ".join(parts))
 
 
 def reading_counts(run_dir, tag, kind, mets):
@@ -681,6 +736,8 @@ def summarize(run_dir, tasks, budgets=(), min_solved=None, include_text=False):
             notes.append(f"{outside} meter readings fell between two tasks and are not counted, so the energy of the "
                          "file is counted too low")
         notes += quiet_notes(res, tag)
+        power = (own.get("power_source") or {}).get(tag)
+        notes += battery_note(power)
         per_task = [{"id": t["id"], "verdict": {"error": "no verdict"}.get(checks[t["id"]]["status"], checks[t["id"]]["status"])
                      if t["id"] in checks else "no verdict", "seconds": rows[t["id"]]["m"]["wall_s"],
                      "joules": rows[t["id"]]["j"], "meter_readings": counts.get(t["id"], 0)} for t in tasks]
@@ -689,7 +746,7 @@ def summarize(run_dir, tasks, budgets=(), min_solved=None, include_text=False):
             for t, row in zip(tasks, per_task):
                 row.update(prompt=t["prompt"], answer=answers[t["id"]])
         files[tag] = {"listed_gb": info["listed_gb"], "size_bytes": info["size_bytes"], "digest": info["digest"],
-                      "tasks": s["n"], "solved": s["solves"], "failed": count["fail"], "check_timeouts": count["timeout"],
+                      "power_source": power, "tasks": s["n"], "solved": s["solves"], "failed": count["fail"], "check_timeouts": count["timeout"],
                       "check_errors": count["error"], "meter_readings": readings, "tasks_without_reading": unread,
                       "energy_j": s["energy_j"],
                       "joules_per_solved_task": None if why else s["jps"], "undefined_because": why,
@@ -706,7 +763,7 @@ def summarize(run_dir, tasks, budgets=(), min_solved=None, include_text=False):
         notes.append("no listed size was given for " + ", ".join(no_size) + ", so the budget lines leave it out")
     out = {"schema": SCHEMA, "schema_version": SCHEMA_VERSION, "simulated": simulated, "workload": DATASET,
            "is_benchmark_score": False, "statement": NOT_A_BENCHMARK, "tool_version": sess["tool_version"],
-           "started_at": sess["started_at"], "tasks_file": own["tasks_file"], "tasks_sha256": own["tasks_sha256"],
+           "started_at": sess["started_at"], "environment": environment(sess, simulated), "tasks_file": own["tasks_file"], "tasks_sha256": own["tasks_sha256"],
            "n_tasks": own["n_tasks"], "check": own["check"], "reference_answers_checked": own["reference_answers_checked"],
            "earlier_checks": own["earlier_checks"],
            "same_check_changed": sum(c.get("same_check_changed") or 0 for c in own["earlier_checks"]
@@ -734,7 +791,7 @@ def text_report(r):
     out = ["joulepick: energy per solved task on YOUR OWN TASKS (not a benchmark score)", ""]
     if r["simulated"]:
         out += [SIMULATED, ""]
-    out += [f"Tasks: {r['n_tasks']} from {printable(r['tasks_file'])} (sha256 {r['tasks_sha256'][:12]})",
+    out += [run_line(r), f"Tasks: {r['n_tasks']} from {printable(r['tasks_file'])} (sha256 {r['tasks_sha256'][:12]})",
             f"Solved: {describe(r['check'])}"]
     last = [c for c in r["earlier_checks"] if c["replaced_by"] == "--rescore"][-1:]
     for c in last:
@@ -879,6 +936,8 @@ def parser():
                         "2,4 gives two budgets")
     p.add_argument("--min-solved", type=positive(int), metavar="N",
                    help="with --budget-gb: only files that solved at least N tasks (default: more than half)")
+    p.add_argument("--require-decision", action="store_true",
+                   help=f"with --budget-gb: exit with status {NO_DECISION} when a budget has no decision (default: status 0)")
     p.add_argument("--include-text", action="store_true",
                    help="put the prompts and the answers into the JSON and CSV result files (default: leave them out)")
     p.add_argument("--out", help="run folder (resumable; default ./joulepick-own-run, with --mock ./joulepick-own-mock)")
@@ -894,6 +953,9 @@ def parser():
                         "was run (default ollama)")
     p.add_argument("--base-url", metavar="URL", help="with --api openai, for example http://127.0.0.1:8080/v1")
     p.add_argument("--allow-battery", action="store_true", help="measure on a Mac running on battery")
+    p.add_argument("--request-timeout", type=positive(float), metavar="SECONDS",
+                   help="wait at most this long for one answer or for a model to load (default 600). It can change "
+                        "between two commands on one folder")
     p.add_argument("--max-tokens", type=positive(int), help="answer length limit (default 768)")
     p.add_argument("--num-ctx", type=positive(int), help="context size; prompt and answer must fit in it (default 2048)")
     p.add_argument("--seed", type=int, help="(default 42)")
@@ -912,6 +974,10 @@ def parse(argv=None):
         p.error("--budget-gb names a budget twice")
     if a.min_solved and not a.budget_gb:
         p.error("--min-solved needs --budget-gb")
+    if a.require_decision and not a.budget_gb:
+        p.error("--require-decision needs --budget-gb")
+    if a.request_timeout and a.request_timeout > REQUEST_TIMEOUT_MAX_S:
+        p.error(f"--request-timeout can be at most {REQUEST_TIMEOUT_MAX_S:.0f} seconds")
     if a.out is None:
         a.out = "joulepick-own-mock" if a.mock else "joulepick-own-run"
     if a.cooldown_s is not None and not (math.isfinite(a.cooldown_s) and a.cooldown_s >= 0):
@@ -920,11 +986,11 @@ def parse(argv=None):
         if a.models:
             p.error("--rescore checks the models the folder already holds; leave out the model names")
         unused = ["--" + k.replace("_", "-") for k in ("energy", "macmon", "interval_ms", "host", "api", "base_url",
-                                                       "allow_battery") if getattr(a, k) not in (None, False)]
+                                                       "allow_battery", "request_timeout") if getattr(a, k) not in (None, False)]
         if unused:
             p.error("--rescore measures nothing and asks no server; leave out " + ", ".join(unused))
         return a
-    a.energy, a.api = a.energy or "auto", a.api or "ollama"
+    a.energy, a.api, a.request_timeout = a.energy or "auto", a.api or "ollama", a.request_timeout or REQUEST_TIMEOUT_S
     if a.mock:
         from .mockollama import MOCK_MODELS
         if a.api != "ollama":
@@ -934,7 +1000,6 @@ def parse(argv=None):
     elif not a.models:
         p.error("name at least one model")
     if a.api == "openai":
-        from .ownserver import base_url, named_sizes
         if a.num_ctx is not None or a.host:
             p.error("with --api openai the server sets the context size and --base-url its address; leave out --num-ctx "
                     "and --host")
@@ -945,6 +1010,11 @@ def parse(argv=None):
             p.error(str(e))
     elif a.base_url:
         p.error("--base-url needs --api openai")
+    elif not a.mock:
+        try:
+            Ollama(a.host).check_local()
+        except ValueError as e:
+            p.error(str(e))
     for k, v in dict(DEFAULTS, idle_s=1.0 if a.mock else 30.0, cooldown_s=0.5 if a.mock else 30.0).items():
         if getattr(a, k) is None and not (k == "num_ctx" and a.api == "openai"):
             setattr(a, k, v)
@@ -957,12 +1027,17 @@ def parse(argv=None):
 
 def command(argv):
     a = parse(argv)
+    runner.need_unix()
     handlers = stop_on_signals()
     try:
         r = run(a)
     except BadInput as e:
         print(f"joulepick own-tasks: {e}", file=sys.stderr)
         return 2
+    except SystemExit as e:                        # the shared messages name the check of the machine for `joulepick run`
+        if isinstance(e.code, str):
+            raise SystemExit(e.code.replace("`joulepick doctor`", f"`{doctor_command(a)}`"))
+        raise
     except KeyboardInterrupt as e:
         code = 128 + (e.args[0] if isinstance(e, Stopped) else signal.SIGINT)
         try:
@@ -973,7 +1048,13 @@ def command(argv):
     finally:
         for s, h in handlers.items():
             signal.signal(s, h)
-    return int(any(f["check_errors"] for f in r["files"].values()))
+    if any(f["check_errors"] for f in r["files"].values()):
+        return 1
+    if a.require_decision and any(d["file"] is None for d in r["budgets"]):
+        print("joulepick own-tasks: a budget has no decision (--require-decision). The report gives the reason",
+              file=sys.stderr)
+        return NO_DECISION
+    return 0
 
 
 def flush_or_discard():
@@ -996,7 +1077,8 @@ def flush_or_discard():
 
 
 def main(argv=None):
-    """Exit status: 0 measured and checked, 1 stopped or a check gave no verdict, 2 unusable input, 128 plus the
+    """Exit status: 0 measured and checked, 1 stopped or a check gave no verdict, 2 unusable input, 3 a budget has
+    no decision and --require-decision was given, 128 plus the
     signal number after a signal, 141 when the reader of the output has gone (`| head`), as the shell reports it."""
     try:
         code = command(argv)

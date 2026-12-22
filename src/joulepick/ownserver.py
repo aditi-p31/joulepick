@@ -5,28 +5,31 @@ and otherwise against a stand-in. LM Studio, vLLM and other servers were not run
 runner.run_block calls on ollama.Ollama. It reads no file size, no digest and no loaded size from the server and
 does not ask it to unload a model. Some servers have their own requests for this. They are not used here.
 """
-import ipaddress
 import math
 import time
-from urllib.parse import urlsplit
+import urllib.error
 
-from .ollama import Ollama, OllamaError
+from .ollama import Ollama, OllamaError, local_address
 
 
 def base_url(text):
     """The checked address. The meter reads this computer, so the server must run on it."""
-    try:
-        u = urlsplit(text)
-        port_ok = u.port != 0
-        name = u.hostname or ""
-        local = name == "localhost" or ipaddress.ip_address(name).is_loopback
-    except ValueError:
-        port_ok = local = False
-        u = None
-    if not (u and port_ok and local and u.scheme == "http") or u.username or u.query or u.fragment:
-        raise ValueError("--base-url must be an http address on this computer, for example http://127.0.0.1:8080/v1. "
-                         "The meter reads this computer only")
-    return text.rstrip("/")
+    return local_address(text, "--base-url", "http://127.0.0.1:8080/v1")
+
+
+def no_list(client, e, name):
+    """What happened when a server was asked for its models and no list came: only a failed connection is "not
+    reachable". e: the OllamaError."""
+    cause, code = e.__cause__, getattr(e.__cause__, "code", None)
+    if isinstance(cause, urllib.error.HTTPError):
+        said = f"{name} at {client.host} answered HTTP {code}"
+    elif isinstance(cause, OSError):
+        return f"{name} is not reachable at {client.host}" + (": start it with `ollama serve`" if name == "Ollama" else "")
+    else:
+        said = f"{name} at {client.host} answered, but not with a list of models"
+    if name != "Ollama" and code in (None, 404) and not client.host.endswith("/v1"):
+        said += ". The address may lack /v1 at its end"
+    return said
 
 
 def named_sizes(models):
@@ -52,6 +55,14 @@ class OpenAIClient(Ollama):
     def __init__(self, url):
         self.host = base_url(url)
         self.fingerprints = []             # every system_fingerprint the replies carried, once each. None: a reply had none
+
+    def api(self, path, payload=None, timeout=None):
+        try:
+            return super().api(path, payload, timeout)
+        except OllamaError as e:
+            if getattr(e.__cause__, "code", None) in (401, 403):
+                raise OllamaError(f"{e}. JoulePick sends no API key, so start the server without one") from e.__cause__
+            raise
 
     def version(self):
         return None

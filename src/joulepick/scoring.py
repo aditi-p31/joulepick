@@ -13,6 +13,19 @@ import platform
 from . import tasks as T
 
 
+class EvalPlusMissing(ImportError):
+    """EvalPlus, or a package it needs, cannot be imported. The message says what to do."""
+
+
+def need_evalplus():
+    try:
+        import evalplus.data, evalplus.evaluate, evalplus.sanitize  # noqa: E401, F401
+    except ImportError as e:
+        raise EvalPlusMissing(f"EvalPlus is missing or not complete ({e}). Install it with "
+                              f"`python3 -m pip install evalplus=={T.P1_EVALPLUS_VERSION}`. To measure your own tasks "
+                              "without EvalPlus, use `joulepick own-tasks`") from e
+
+
 def prepare_env():
     if platform.system() == "Darwin" and "EVALPLUS_MAX_MEMORY_BYTES" not in os.environ:
         os.environ["EVALPLUS_MAX_MEMORY_BYTES"] = "-1"
@@ -27,6 +40,7 @@ def evalplus_version():
 class Scorer:
     def __init__(self):
         prepare_env()
+        need_evalplus()
         self._ds = {}
 
     def dataset(self, ds):

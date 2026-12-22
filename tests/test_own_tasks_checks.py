@@ -5,6 +5,7 @@ import os
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -49,7 +50,7 @@ class Matches(unittest.TestCase):
     def test_regex_that_does_not_end_is_a_timeout(self):
         t0 = time.monotonic()
         self.assertEqual(solved("regex", "a" * 64 + "b", timeout=1, pattern=r"(a|aa)+$"), "timeout")
-        self.assertLess(time.monotonic() - t0, 30)
+        self.assertLess(time.monotonic() - t0, 300)       # without the limit this search runs for hours
 
     def test_json(self):
         ref = '{"a": 1, "b": [true, null, "x"]}'
@@ -100,10 +101,17 @@ class Command(unittest.TestCase):
         self.assertLessEqual(len(r["stderr"]), C.STDERR_KEEP)
 
     def test_a_program_that_left_the_group_does_not_hold_the_check(self):
-        prog = "import subprocess, sys; subprocess.Popen(['sleep', '8'], start_new_session=True); sys.exit(1)"
-        t0 = time.monotonic()
-        self.assertEqual(C.run_check([PY, "-c", prog], {"id": "a"}, "x", 60)["status"], "fail")
-        self.assertLess(time.monotonic() - t0, 7)
+        with tempfile.TemporaryDirectory() as tmp:
+            pid = os.path.join(tmp, "pid")
+            prog = (f"import subprocess, sys; p = subprocess.Popen(['sleep', '300'], start_new_session=True); "
+                    f"open({pid!r}, 'w').write(str(p.pid)); sys.exit(1)")
+            t0 = time.monotonic()
+            status = C.run_check([PY, "-c", prog], {"id": "a"}, "x", 200)["status"]
+            took = time.monotonic() - t0
+            with open(pid) as f:
+                os.kill(int(f.read()), signal.SIGKILL)    # it must still run: it would hold the check for 300 s
+        self.assertEqual(status, "fail")
+        self.assertLess(took, 100)
 
 
 class Folder(unittest.TestCase):

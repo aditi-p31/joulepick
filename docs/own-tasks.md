@@ -8,7 +8,7 @@ Status: this mode ran twice with real models and a real meter, on 2026-12-22, on
 
 ## Try it without a model
 
-You need Python 3.9 or newer on macOS or Linux. In a virtual environment, run `python3 -m pip install --no-deps .` in this source tree. That is enough for this mode. Without `--no-deps`, pip also installs EvalPlus and its dependencies, which `joulepick run` needs and this mode does not use.
+You need Python 3.9 or newer on macOS or Linux. On Windows the command stops with one line that says so and exit status 2. This was simulated on a Mac and not run on Windows. In a virtual environment, run `python3 -m pip install --no-deps .` in this source tree. That is enough for this mode. Without `--no-deps`, pip also installs EvalPlus and its dependencies, which `joulepick run` needs and this mode does not use.
 
 Then paste this in an empty folder. It needs no model and no power meter:
 
@@ -21,13 +21,14 @@ EOF
 joulepick own-tasks --mock --tasks tasks.jsonl --match contains
 ```
 
-`--match contains` counts a task as solved when the answer contains its `reference`. With `--mock`, a stand-in server returns your reference answer for some of the tasks and a wrong answer for the others, and the energy is simulated. After some progress lines the result looks like this. The solved counts are the same on every run. The joules change a little.
+`--match contains` counts a task as solved when the answer contains its `reference`. With `--mock`, a stand-in server returns your reference answer for some of the tasks and a wrong answer for the others, and the energy is simulated. After some progress lines the result looks like this. The solved counts are the same on every run. The joules change a little, and the line that starts with "Run:" has your date and your machine.
 
 ```
 joulepick: energy per solved task on YOUR OWN TASKS (not a benchmark score)
 
 SIMULATED (--mock): a stand-in server and a simulated meter. Not a measurement.
 
+Run: started 2026-12-22T12:00:00-0800 with JoulePick 0.1.1 on macOS-26.5.1-arm64-arm-64bit, 16 GiB memory, Python 3.9.6
 Tasks: 3 from tasks.jsonl (sha256 2e80c2d212ea)
 Solved: the answer contains the task's reference as written (--match contains)
 Energy: mock (simulated), idle baseline 3.00 W subtracted, rule dt
@@ -57,8 +58,17 @@ Notes:
 
 You also need:
 
-- [Ollama](https://ollama.com), running, with the models pulled (`own-tasks` downloads nothing). For another server see [below](#another-local-server);
+- [Ollama](https://ollama.com), running, with the models pulled (`own-tasks` downloads no model). Ollama must run on this computer, because the meter reads this computer only. For another server see [below](#another-local-server);
 - an energy source. On a Mac with Apple Silicon this is [macmon](https://github.com/vladkens/macmon) (`brew install macmon`). On Linux with an NVIDIA GPU (experimental, see Known issues in the README) it is the NVML package: `python3 -m pip install "nvidia-ml-py>=12"`. This mode has not been tried on an NVIDIA machine.
+
+Check the machine first:
+
+```sh
+# Not run by the tests of this repository: this reads the meter and asks Ollama.
+joulepick doctor --own-tasks
+```
+
+It checks the meter, Ollama and, on a Mac, whether the charger is connected. The last line is "ready for own-tasks", and the exit status is 0 when this mode can run and 1 when it cannot. On battery power it is 1, because the measurement would stop. Without `--own-tasks` the command also checks EvalPlus, which this mode does not use. The published 0.1.1 does not have the option.
 
 Plug in the charger, close other programs, leave out `--mock` and name your models. The first one is the reference for the ratios:
 
@@ -116,6 +126,8 @@ You can add other keys. JoulePick ignores them and your check command can read t
 A line that is not valid, a repeated id or a file without tasks stops the command with exit status 2 and the line number, before anything is measured.
 
 Answers are generated with temperature 0, seed 42, at most 768 output tokens and a 2048-token context. Prompt and answer must fit in the context. For longer ones raise `--num-ctx` and `--max-tokens`. A note says when a task filled the context. `--seed` sets another seed.
+
+JoulePick waits at most 600 seconds for one answer, and also for a model to load. An answer that takes longer is asked for once more. If the second try runs out of time too, the command stops and this model has to be measured again from its first task. A slow model with a high `--max-tokens` can need more: `--request-timeout SECONDS` sets another limit, up to 86400. You can change it for a folder that you use again. The finished models are kept.
 
 ## Built-in checks
 
@@ -261,7 +273,7 @@ A run folder remembers the tasks file (by its SHA-256), the check, the check tim
 | the check command, the match or `--check-timeout` | The command stops with exit status 1. Use a new `--out` folder to measure again, or add `--rescore` |
 | the tasks file or a setting such as `--max-tokens` | The command stops and names the difference. Use a new `--out` folder |
 
-`--rescore` keeps the saved answers and the measured energy and checks every saved answer with the check you give now. It needs no server and no meter. Leave out the model names and the options of the meter and the server (`--energy`, `--macmon`, `--interval-ms`, `--host`, `--api`, `--base-url`, `--allow-battery`): with one of them the command stops with exit status 2. The report says that the energy was not measured again, and names the check before. The earlier verdicts go to a file in `earlier_verdicts/` whose first line holds the earlier check. For example, to replace the match of the first example:
+`--rescore` keeps the saved answers and the measured energy and checks every saved answer with the check you give now. It needs no server and no meter. Leave out the model names and the options of the meter and the server (`--energy`, `--macmon`, `--interval-ms`, `--host`, `--api`, `--base-url`, `--allow-battery`, `--request-timeout`): with one of them the command stops with exit status 2. The report says that the energy was not measured again, and names the check before. The earlier verdicts go to a file in `earlier_verdicts/` whose first line holds the earlier check. For example, to replace the match of the first example:
 
 ```sh
 joulepick own-tasks --mock --tasks tasks.jsonl --match exact --rescore
@@ -283,11 +295,20 @@ This is not the rule of `joulepick run`, which ranks by tasks solved first and u
 
 No file is named when a file that fits has a flag or was excluded, when more than half of the tasks of a file that fits had no meter reading of their own, when no file fits, or when none of those that fit solved enough tasks. When any file has answers without a verdict, also one above the budget, no file is named for a budget that two or more files fit, as in `joulepick run`. The line then names that file and says so. The listed size is rounded, so check disk space and memory yourself.
 
+A budget line without a file still ends with exit status 0. For a job that must stop then, add `--require-decision`: the exit status is 3 when at least one budget has no decision. The report is written all the same. The option also works with `--rescore` and on a finished folder:
+
+```sh
+joulepick own-tasks --mock --tasks tasks.jsonl --match exact --budget-gb 2,4 --require-decision
+```
+
 ## What the report means
 
+- **Run**: when the run was started, the JoulePick version and the machine. The machine and the versions are those of the last command that measured in this folder or asked its server.
+- **rule dt**: how a meter reading becomes energy. The part of a power reading that is above the idle baseline is multiplied by the time since the reading before it, at most 1 second. With NVML, a meter that counts energy, the rule is not used. This mode has no other rule.
+- **idle baseline**: `pooled` in the JSON and CSV. It is the median of all idle readings of the run, the windows of all models together, and it is subtracted for every model. With NVML it is the median of the idle power of the windows.
 - **J/solved**: energy of all tasks above the idle baseline, failed ones included, divided by the number solved. This is the same calculation as in `joulepick run`, with the same idle window, warm load and energy log.
 - **Undefined**: no task was solved, a verdict is missing, or the energy was not above idle. The table says `undefined` and the JSON has `null` with a reason.
-- **vs**: ratio to the first model you named. The 95% interval resamples the tasks. It needs at least 10 tasks, and there is none when a resample too often holds no solved task.
+- **vs**: ratio to the first model you named. The 95% interval resamples the tasks: 1000 times it draws as many tasks as there are, with repeats and the same ones for both models, and takes the middle 95% of the ratios. The random seed is fixed (20261206), so the same data give the same interval. It needs at least 10 tasks, and there is none when a resample too often holds no solved task.
 - **`*`**: some tasks of this model had no meter reading of their own, so its energy is rough. On a ratio it can also be the first model that has such tasks. See [How short can a task be](#how-short-can-a-task-be).
 - **Server**: only with `--api openai`. The `system_fingerprint` that the replies carried.
 - **Excluded files**: the meter did not cover the tasks well enough. While measuring, this stops the run with a message.
@@ -305,6 +326,8 @@ The notes, with their exact conditions:
 | "the idle window before this file was not quiet" | The middle half of the power readings in the window spreads by more than 50% of their median (needs 8 readings; not available with NVML), or the idle power of the window is above that of the quietest window by more than 10% of the idle baseline |
 | "N verdicts changed when the same check ran again" (above the table) | A verdict with the same `check_id` differs from the one saved before, on an answer of this folder |
 | "ollama_version changed" | Ollama had another version in an earlier session of the same run |
+| "python changed", "platform changed" | Python or the operating system had another version in an earlier session of the same run. The line **Run** names those of the last session |
+| "on battery power before and after the tasks" (or only one of the two) | The Mac was on battery power, measured with `--allow-battery` or unplugged during the tasks. It is read before the idle window and after the last task. It is not read with `--mock` or on Linux |
 | "are the same file" | Two of the names you gave have the same digest |
 
 There is no significance test for energy in this mode.
@@ -314,7 +337,9 @@ There is no significance test for energy in this mode.
 In the run folder (default `joulepick-own-run`, or `joulepick-own-mock` with `--mock`):
 
 - `results/own_tasks_report.md`: the report alone. On the screen the progress lines and the report both go to standard output, as with `joulepick run`. The report can quote the message of a failed check, and that message can quote an answer;
-- `results/own_tasks_result.json`: `schema` is `joulepick-own-tasks` and `schema_version` is 1. It holds the SHA-256 of the tasks file, the check, the settings, the energy source and scope, and for each model the listed size, tasks solved, energy, joules per solved task, ratio, the number of meter readings, the number of tasks without one, and the verdict, seconds, joules and `meter_readings` of every task. With `--api openai`, `server_reported_fingerprints` has the fingerprints per model;
+- `results/own_tasks_result.json`: `schema` is `joulepick-own-tasks` and `schema_version` is 1. It holds the SHA-256 of the tasks file, the check, the settings, the energy source and scope, and for each model the listed size, tasks solved, energy, joules per solved task, ratio, the number of meter readings, the number of tasks without one, and the verdict, seconds, joules and `meter_readings` of every task. With `--api openai`, `server_reported_fingerprints` has the fingerprints per model. `budgets` has one entry per budget: `file` is `null` when there is no decision, and `withheld_because` has the reason. Two keys were added on 2026-12-22:
+  - `environment`: `platform` (operating system and release), `machine` (architecture), `python`, `ram_bytes`, `model_server` (`name` and `version`; the version is `null` with `--api openai`) and `meter` (`source`, `version` and `kind`);
+  - `power_source`, for each model under `files`: `before` and `after`, each `mains`, `battery` or `null` when it was not read. It is `null` as a whole for a model that was measured before this was recorded;
 - `results/own_tasks_per_task.csv`: one row per model and task, with the schema name and version, `verdict`, `seconds`, `joules`, `meter_readings`, `no_meter_reading`, the energy source, the check and the settings. The columns that start with `file_` repeat the totals of the model on each of its rows, so do not add them up;
 - `blocks/`: answers, timings, energy log and verdicts per model;
 - `earlier_verdicts/`: verdicts that another check replaced.
@@ -325,9 +350,9 @@ In the run folder (default `joulepick-own-run`, or `joulepick-own-mock` with `--
 
 The JSON and the CSV hold no prompt and no answer unless you add `--include-text`. They do hold the task ids, the name of the tasks file, the model names, the server address of `--api openai` and the check command as you typed it, so keep private text and private paths out of those. The other folders hold the answers. Share the JSON and the CSV, not the run folder. `session.json` holds the full path of the meter program, which can contain your user name, and the server address. JoulePick keeps the path because it is part of the setup that repeated passes of `joulepick run` are compared by.
 
-If you publish figures from this mode, name the tasks, the check, the machine, the energy source and its scope, and the JoulePick version. Do not call them a benchmark score, and do not state a difference that the notes say the run cannot show.
+If you publish figures from this mode, name the tasks, the check, the machine, the energy source and its scope, and the JoulePick version. A result says `tool_version` 0.1.1, and the published 0.1.1 does not have this mode, so the version alone does not name the code. Name the commit of the source tree too (`git rev-parse HEAD`). Do not call them a benchmark score, and do not state a difference that the notes say the run cannot show.
 
-Exit status: 0 the report is complete; 1 the command stopped with a message, or a check gave no verdict; 2 the options, the tasks file or the check cannot be used; 129, 130 or 143 stopped by a signal; 141 the program that read the output has closed it, as `head` does.
+Exit status: 0 the report is complete, also when a budget line says "no decision", unless you give `--require-decision`; 1 the command stopped with a message, or a check gave no verdict; 2 the options, the server address, the tasks file or the check cannot be used, or the system is Windows; 3 with `--require-decision` a budget has no decision (1 comes first when a check gave no verdict); 129, 130 or 143 stopped by a signal; 141 the program that read the output has closed it, as `head` does.
 
 `joulepick run`, `report`, `repeat-check`, `repeat-report` and `repeat-score` from this source tree refuse an own-tasks folder. They know it by `session.json`, or by the names of its block and result files when `session.json` is missing or damaged. **The published 0.1.1 does not have this refusal.** Its `report` command reads the folder and prints "solved = EvalPlus base and plus tests pass", which is wrong for your tasks. To write the results again, repeat the `own-tasks` command.
 
@@ -342,12 +367,13 @@ joulepick own-tasks --tasks tasks.jsonl --match contains --budget-gb 4 \
 ```
 
 - Give each model the name the server lists. JoulePick does not read a file size from the server, so write it after `=` in GB. Without a size the budget lines leave the model out.
-- The address must be on this computer, because the meter reads this computer.
+- The address must be on this computer, because the meter reads this computer. JoulePick cannot see when an address on this computer leads to another one, as with an SSH tunnel. Do not measure that way.
+- `joulepick doctor --own-tasks --base-url URL` checks the meter, this server and the power source. It says so when the address may lack `/v1` at its end.
 - JoulePick does not ask the server to unload a model. Some servers have their own way to do it. A model that stays loaded is part of the idle baseline and can slow the next one. For a clean comparison let the server hold one model at a time.
 - **With an NVIDIA meter, `--budget-gb` gives no decision in this mode.** That meter sees only the GPU, and JoulePick does not read from the server how much of a model is on the GPU. So every file gets a flag, and a flagged file is not named. The command says so at the start.
 - When the token limit ends a reply before any answer text, as can happen with a model that reasons first, your check gets an empty answer. A note gives the share of answers stopped at the token cap when it is above 5%. Raise `--max-tokens` for such a model.
 - The server sets the context size. `--num-ctx` and `--host` are refused, and no note says when a task filled the context.
-- JoulePick cannot see whether a model file changed between two sessions, and sends no API key.
+- JoulePick cannot see whether a model file changed between two sessions, and sends no API key. When the server answers 401 or 403, the message says so. Start the server without a key.
 - JoulePick does not know which server answers. It records the `system_fingerprint` of the replies for each model, in `session.json`, in the JSON result and at the top of the report. This is what the server says about itself, and nobody checked it. When the value changes during the run, the report says so. When the replies have none, the report says that too, and you should write down the server and its version yourself.
 
 ## What was run
@@ -398,8 +424,9 @@ Not run:
 - a server other than Ollama 0.40.25 and `llama-server` b10434;
 - a run that is stopped and continued on a real server;
 - a `system_fingerprint` that changes during a run, or replies without one, with a real server. Both were tested with a stand-in;
-- a budget line that is withheld because of tasks without a reading, the note for tasks with one reading each, and the note for readings between two tasks. None of them came up in the two runs. They were tested with made-up readings.
+- a budget line that is withheld because of tasks without a reading, the note for tasks with one reading each, and the note for readings between two tasks. None of them came up in the two runs. They were tested with made-up readings;
+- `--request-timeout`, `--require-decision` and `joulepick doctor --own-tasks`, the lines on battery power, and the messages for an address on another computer, a server that answers with an error, a proxy, a missing NVIDIA package and Windows. They came after the two runs and were tested with stand-ins on a Mac.
 
 ## Other options
 
-`--idle-s` and `--cooldown-s` set the idle window and the pause before each model (30 seconds each, 1 and 0.5 with `--mock`). `--energy`, `--macmon` and `--interval-ms` choose the meter, its program and its reading interval. `--host` is the address of Ollama. `--allow-battery` allows a run on a Mac without the charger. With `--rescore` the folder's own settings are used, and a different value for one of them stops the command. `joulepick own-tasks --help` lists all options.
+`--idle-s` and `--cooldown-s` set the idle window and the pause before each model (30 seconds each, 1 and 0.5 with `--mock`). `--energy`, `--macmon` and `--interval-ms` choose the meter, its program and its reading interval. `--host` is the address of Ollama. It must be on this computer, because the meter reads this computer only. JoulePick reads it, and `OLLAMA_HOST` when it is not given, as Ollama reads `OLLAMA_HOST`: without a scheme the port is 11434 unless you give one, and 0.0.0.0 means this computer. A request to this computer does not go through a proxy. `--allow-battery` allows a run on a Mac without the charger. The report then has a note. With `--rescore` the folder's own settings are used, and a different value for one of them stops the command. `joulepick own-tasks --help` lists all options.

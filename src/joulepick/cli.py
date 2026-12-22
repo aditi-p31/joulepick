@@ -40,7 +40,8 @@ def datasets(s):
 
 
 def cmd_run(a):
-    from .runner import run
+    from .runner import need_unix, run
+    need_unix()
     run(a)
     return 0
 
@@ -107,15 +108,16 @@ def cmd_list(a):
 
 def cmd_doctor(a):
     from . import power as P
-    from . import scoring, tasks as T
-    ok = True
+    from . import runner, scoring, tasks as T
+    from .ollama import Ollama, OllamaError
+    runner.need_unix()
+    ok, blocked = True, False                  # blocked: what stops a measurement and is no fault of the machine
     print(f"joulepick {__version__} on {platform.platform()} ({platform.machine()}), Python {sys.version.split()[0]}")
     try:
-        from .runner import live_probe
         s = P.build(a.energy, a.interval_ms, a.macmon)
         s.check()
         print(f"  ok   energy source: {s.describe()}")
-        print(f"  ok   energy source reads: {live_probe(s)}")
+        print(f"  ok   energy source reads: {runner.live_probe(s)}")
     except (P.SamplerError, SystemExit) as e:
         ok = False
         print(f"  FAIL energy source: {e}")
@@ -123,12 +125,43 @@ def cmd_doctor(a):
         ok = False
         print(f"  FAIL energy source: {type(e).__name__}: {e}")
     try:
-        from .ollama import Ollama
-        c = Ollama(a.host)
-        print(f"  ok   Ollama {c.version()} at {c.host}, {len(c.tags())} models stored")
+        if a.base_url:
+            from .ownserver import OpenAIClient
+            c = OpenAIClient(a.base_url)
+            print(f"  ok   server at {c.host}, {len(c.tags())} models listed")
+        else:
+            c = Ollama(a.host)
+            print(f"  ok   Ollama {c.version()} at {c.host}, {len(c.tags())} models stored")
     except Exception as e:                     # noqa: BLE001
         ok = False
-        print(f"  FAIL Ollama: {e}")
+        if a.base_url and isinstance(e, OllamaError):
+            from .ownserver import no_list
+            e = f"{no_list(c, e, 'The server')}. {e}"
+        print(f"  FAIL {'server' if a.base_url else 'Ollama'}: {e}")
+    stops = "FAIL" if a.own_tasks else "NOTE"  # for `joulepick run` these lines do not change the exit status
+    if not a.base_url:
+        try:
+            Ollama(a.host).check_local()
+        except ValueError as e:
+            blocked = True
+            print(f"  {stops} to measure, {e}")
+    if platform.system() == "Darwin":
+        mains = runner.mac_on_ac()
+        if mains:
+            print("  ok   power source: mains")
+        elif mains is None:
+            print("  NOTE power source: could not be read")
+        else:
+            blocked = True
+            print(f"  {stops} power source: battery. A measurement stops on battery power: plug in the charger, or "
+                  "measure with --allow-battery")
+        if runner.mac_low_power():
+            print("  NOTE Low Power Mode is on; it slows the machine and changes energy")
+    if a.own_tasks:
+        ok = ok and not blocked
+        print("ready for own-tasks" if ok else "not ready for own-tasks")
+        return 0 if ok else 1
+    others_ok = ok and not blocked
     try:
         sc = scoring.Scorer()
         print(f"  ok   EvalPlus {scoring.evalplus_version()} (P1 used {T.P1_EVALPLUS_VERSION}); "
@@ -146,7 +179,8 @@ def cmd_doctor(a):
     except Exception as e:                     # noqa: BLE001
         ok = False
         print(f"  FAIL EvalPlus: {e}")
-    print("ready" if ok else "not ready")
+    print("ready" if ok else "not ready" if not others_ok else
+          "not ready for `joulepick run`. `joulepick own-tasks` does not need EvalPlus and can run")
     return 0 if ok else 1
 
 
@@ -232,6 +266,11 @@ def parser():
     ls.set_defaults(fn=cmd_list)
 
     d = sub.add_parser("doctor", help="check the energy source, Ollama and the EvalPlus scorer")
+    d.add_argument("--own-tasks", action="store_true",
+                   help="check only what `joulepick own-tasks` needs: the energy source, the model server and the power "
+                        "source, without EvalPlus. Exit status 0 when that mode can run")
+    d.add_argument("--base-url", metavar="URL",
+                   help="with --own-tasks: check the server of `own-tasks --api openai` at this address instead of Ollama")
     d.add_argument("--host")
     d.add_argument("--energy", choices=["auto", "macmon", "nvml"], default="auto")
     d.add_argument("--macmon", help="path to the macmon binary")
@@ -245,7 +284,14 @@ def parser():
 
 
 def main(argv=None):
-    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv is None:                           # the command line gets a sentence, a caller in Python the exception
+        from .scoring import EvalPlusMissing
+        try:
+            return main(sys.argv[1:])
+        except EvalPlusMissing as e:
+            print(f"joulepick: {e}", file=sys.stderr)
+            return 1
+    argv = list(argv)
     if argv[:1] == ["own-tasks"]:              # its own parser, so the existing help pages stay as they are
         from .owntasks import main as own_tasks
         return own_tasks(argv[1:])
@@ -279,6 +325,9 @@ def main(argv=None):
             a.cooldown_s = min(a.cooldown_s, 0.5) if a.cooldown_s == 30.0 else a.cooldown_s
             a.idle_s = min(a.idle_s, 1.0) if a.idle_s == 30.0 else a.idle_s
             a.retry_wait_s = 0.2
+    if getattr(a, "base_url", None) and (not a.own_tasks or a.host):
+        print("doctor: --base-url needs --own-tasks and replaces --host", file=sys.stderr)
+        return 2
     try:
         return a.fn(a)
     except KeyboardInterrupt:

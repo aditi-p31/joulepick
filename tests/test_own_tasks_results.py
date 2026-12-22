@@ -541,6 +541,7 @@ class Guide(Case):
         for x in text.strip().splitlines():
             if x.startswith("mock-coder"):
                 x = " ".join(x.split()[:3])
+            x = "Run:" if x.startswith("Run: started ") else x           # the date and the machine
             out.append(re.sub(r"about \d+ meter", "about N meter", x.rstrip()))
         return out
 
@@ -572,7 +573,7 @@ class Guide(Case):
                            stdout=subprocess.PIPE, timeout=120)
         rc, peak = map(int, p.stdout.split())
         self.assertEqual(rc, 1)
-        self.assertLess(time.monotonic() - t0, 25)
+        self.assertLess(time.monotonic() - t0, 100)       # the answer never ends by itself
         self.assertLess(peak * (1 if sys.platform == "darwin" else 1024), 300e6)
 
     def test_words(self):
@@ -593,7 +594,7 @@ class Guide(Case):
         text = GUIDE.read_text(encoding="utf-8")
         self.assertEqual({x for x in have - {"--help"} if x not in text}, set())
         used = set(re.findall(r"(?<![\w-])--[a-z][a-z-]+", text))
-        self.assertEqual(used - have - {"--no-deps", "--fresh-output"}, set())
+        self.assertEqual(used - have - {"--no-deps", "--fresh-output", "--own-tasks"}, set())     # of pip, report, doctor
 
 
 if __name__ == "__main__":

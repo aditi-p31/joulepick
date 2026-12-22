@@ -124,7 +124,8 @@ class NvmlSampler:
         try:
             import pynvml
         except ImportError as e:
-            raise SamplerError("nvidia-ml-py not installed: pip install 'joulepick[nvidia]'") from e
+            raise SamplerError("the package nvidia-ml-py is not installed. On Linux JoulePick can read only an NVIDIA GPU. "
+                               "If this machine has one: python3 -m pip install 'nvidia-ml-py>=12'") from e
         try:
             pynvml.nvmlInit()
             hs = [pynvml.nvmlDeviceGetHandleByIndex(i) for i in range(pynvml.nvmlDeviceGetCount())]

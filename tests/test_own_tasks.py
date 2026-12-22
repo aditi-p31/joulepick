@@ -23,7 +23,7 @@ PY = sys.executable
 CHECK = r'''import os, sys, time
 text = open(sys.argv[1], encoding="utf-8").read()
 if text == "sleep":
-    time.sleep(60)
+    time.sleep(600)
 if text == "signal":
     os.kill(os.getpid(), 9)
 if text == "crash":
@@ -205,7 +205,7 @@ class Measured(Case):
     def test_timeout_counts_as_not_solved_and_is_listed(self):
         t0 = time.monotonic()
         res = self.measure(["sleep", "exit 0"], "--check-timeout", "1")
-        self.assertLess(time.monotonic() - t0, 30)
+        self.assertLess(time.monotonic() - t0, 200)       # the check would sleep for 600 s
         f = res["files"]["m:1"]
         self.assertEqual((f["solved"], f["failed"], f["check_timeouts"], f["check_errors"]), (1, 0, 1, 0))
         self.assertIsNotNone(f["joules_per_solved_task"])

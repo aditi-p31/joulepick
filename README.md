@@ -12,6 +12,15 @@ It runs Ollama models on a Mac with Apple Silicon or on Linux with an NVIDIA GPU
 
 The method comes from the paper "Choosing Quantized Code LLMs by File Size and Energy per Solved Task" (Patodiya, [arXiv:2611.17605](https://arxiv.org/abs/2611.17605)), which joulepick's messages call P1.
 
+**Installed the package? Start with these commands.** They need no model, no Ollama and no source checkout, unlike the example on recorded data [below](#compare-two-files-from-a-saved-csv), which needs the source checkout:
+
+```bash
+joulepick p1-check                    # recomputes the paper's picks from the data in the package
+joulepick run --mock --out mock-run   # the whole pipeline with a stand-in server and simulated energy
+```
+
+The second command [fetches the benchmark data](#install) once. To measure for real, see [Quick start](#quick-start).
+
 ## If you have version 0.1.0
 
 Upgrade to 0.1.1. Finish any run you started with 0.1.0 first, because 0.1.1 does not continue it. Then run `pip install --upgrade joulepick`.
@@ -191,7 +200,7 @@ Use a single list of distinct positive finite numbers. Earlier releases can sile
 
 ## Install
 
-You need Python 3.9 or newer and [Ollama](https://ollama.com).
+You need macOS or Linux, Python 3.9 or newer and [Ollama](https://ollama.com). JoulePick does not run on Windows. Ollama must run on the computer you measure, because the meter reads this computer only.
 
 ```bash
 pip install joulepick
@@ -210,6 +219,8 @@ pip install "joulepick[nvidia]"
 ```
 
 joulepick installs EvalPlus 0.3.1, the version the paper used.
+
+**The first `joulepick doctor`, `run` or `run --mock` needs the network once.** EvalPlus then downloads its HumanEval+ and MBPP+ task files from the releases of `github.com/evalplus/humanevalplus_release` and `github.com/evalplus/mbppplus_release`, runs the reference solutions once to get the expected outputs, and keeps all of it in its cache folder: `~/Library/Caches/evalplus` on a Mac, `~/.cache/evalplus` (or `$XDG_CACHE_HOME/evalplus`) on Linux. Later runs read this folder and download nothing. For a machine without network, copy the folder from another one. This was read in the source of EvalPlus 0.3.1. On one Mac the folder takes about 1 GB.
 
 ## Quick start
 
