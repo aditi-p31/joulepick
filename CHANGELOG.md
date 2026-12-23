@@ -2,7 +2,7 @@
 
 Every version is on [PyPI](https://pypi.org/project/joulepick/#history).
 
-## Unreleased
+## 0.3.0
 
 - `own-tasks` checks the model ID on every OpenAI-compatible reply, including warm-up. A fallback or an incomplete measurement can no longer silently produce a budget winner.
 - Error text from a custom checker stays out of the terminal and reports. Inspect the private verdicts in `blocks/` for details.
