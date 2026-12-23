@@ -51,7 +51,10 @@ class FakeOllama:
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(b)))
                 self.end_headers()
-                self.wfile.write(b)
+                try:
+                    self.wfile.write(b)
+                except ConnectionError:                       # the command was stopped while it waited
+                    pass
 
             def do_GET(self):
                 size = {"size": 10 ** 9, "size_vram": 10 ** 9}

@@ -7,6 +7,7 @@ it, the test process crashes, and every task scores as failed with no error show
 EVALPLUS_MAX_MEMORY_BYTES=-1 on macOS (no limit) and runs a self-test on the reference solutions before
 it scores anything.
 """
+import contextlib
 import os
 import platform
 
@@ -30,6 +31,24 @@ def prepare_env():
     if platform.system() == "Darwin" and "EVALPLUS_MAX_MEMORY_BYTES" not in os.environ:
         os.environ["EVALPLUS_MAX_MEMORY_BYTES"] = "-1"
     return os.environ.get("EVALPLUS_MAX_MEMORY_BYTES")
+
+
+@contextlib.contextmanager
+def room_for_an_answer():
+    """On Linux EvalPlus limits the address space of the process that runs an answer to 4 GB. That process is a copy of
+    this one, so memory that this one has mapped counts too, and a right answer can fail. Threads map a lot: a computer
+    with many cores is enough. Here each answer gets the 4 GB on top. A limit that the user set stays."""
+    name = "EVALPLUS_MAX_MEMORY_BYTES"
+    if platform.system() != "Linux" or name in os.environ:
+        yield
+        return
+    with open("/proc/self/statm") as f:
+        mapped = int(f.read().split()[0]) * os.sysconf("SC_PAGE_SIZE")
+    os.environ[name] = str(4 * 1024 ** 3 + mapped)
+    try:
+        yield
+    finally:
+        del os.environ[name]
 
 
 def evalplus_version():
@@ -68,8 +87,9 @@ class Scorer:
         from evalplus.config import DEFAULT_GT_TIME_LIMIT_FACTOR, DEFAULT_MIN_TIME_LIMIT
         from evalplus.evaluate import check_correctness
         probs, exp, _ = self.dataset(ds)
-        res = check_correctness(ds, 0, probs[task_id], solution, exp[task_id], False, True, task_id,
-                                DEFAULT_MIN_TIME_LIMIT, DEFAULT_GT_TIME_LIMIT_FACTOR)
+        with room_for_an_answer():
+            res = check_correctness(ds, 0, probs[task_id], solution, exp[task_id], False, True, task_id,
+                                    DEFAULT_MIN_TIME_LIMIT, DEFAULT_GT_TIME_LIMIT_FACTOR)
         bs, ps = res["base"][0], res["plus"][0]
         return {"task_id": task_id, "dataset": ds, "pass": bs == "pass" and ps == "pass",
                 "base_status": bs, "plus_status": ps}

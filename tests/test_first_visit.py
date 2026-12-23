@@ -277,6 +277,25 @@ class ContinuedRun(Case):
         self.assertEqual(self.session(f"0.0.0.0:{port}", stop=1)[0], f"http://127.0.0.1:{port}")
 
 
+class MemoryForAnswers(unittest.TestCase):
+    NAME = "EVALPLUS_MAX_MEMORY_BYTES"
+
+    def limit(self, system, **env):
+        clean = {k: v for k, v in os.environ.items() if k != self.NAME}
+        with patch.dict(os.environ, {**clean, **env}, clear=True), patch.object(scoring.platform, "system", return_value=system), \
+                patch.object(scoring, "open", lambda *a: io.StringIO("1000 5 5 5 0 5 0\n"), create=True):
+            with scoring.room_for_an_answer():
+                inside = os.environ.get(self.NAME)
+            return inside, os.environ.get(self.NAME)
+
+    def test_linux_adds_what_is_mapped_already(self):
+        self.assertEqual(self.limit("Linux"), (str(4 * 1024 ** 3 + 1000 * os.sysconf("SC_PAGE_SIZE")), None))
+
+    def test_a_limit_of_the_user_and_other_systems_stay_as_they_are(self):
+        self.assertEqual(self.limit("Linux", EVALPLUS_MAX_MEMORY_BYTES="123"), ("123", "123"))
+        self.assertEqual(self.limit("Darwin"), (None, None))
+
+
 class Messages(Case):
     def openai(self, url):
         with patch.object(O.P, "build", return_value=T.FakeMeter(P.Busy())):
