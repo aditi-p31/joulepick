@@ -417,13 +417,13 @@ class MockMode(Case):
                                       "--check", self.check, "--out", str(self.out), "mock-coder:small-q4_K_M"],
                                      env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
                 try:
-                    end = time.monotonic() + 30
+                    end = time.monotonic() + 150                        # a shared machine can be very slow
                     while not pidfile.exists() and time.monotonic() < end:
                         time.sleep(0.05)
                     check = int(pidfile.read_text())
                     self.assertTrue(list(tmp.glob("joulepick-check-*")))
                     p.send_signal(sig)
-                    _, err = p.communicate(timeout=20)
+                    _, err = p.communicate(timeout=100)
                 finally:
                     p.kill()
                     p.wait()

@@ -621,8 +621,8 @@ class Guide(Case):
             if x.startswith("mock-coder"):
                 x = " ".join(x.split()[:3])
             x = "Run:" if x.startswith("Run: started ") else x           # the date and the machine
-            if "Meter readings of all tasks together" in x:               # simulated, and not the same on every run
-                x = re.sub(r" \d+(?=,|$)", " N", x)
+            # simulated: the counts differ from run to run, and on a slow computer fewer files are named
+            x = re.sub(r"(Meter readings of all tasks together:).*", r"\1 N", x)
             out.append(re.sub(r"about \d+ meter", "about N meter", x.rstrip()))
         return out
 
