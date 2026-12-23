@@ -1,6 +1,23 @@
 # Changelog
 
-The release dates are on the [releases page](https://github.com/aditi-p31/joulepick/releases).
+Every version is on [PyPI](https://pypi.org/project/joulepick/#history).
+
+## 0.2.0
+
+### New
+
+- **Test on your own tasks.** [`joulepick own-tasks`](docs/own-tasks.md) reads a file with your prompts and tells you which local model solves the most of them and how much energy each solved task costs. It works with Ollama and with a local server that has an OpenAI-compatible address, such as llama.cpp.
+- `joulepick doctor --own-tasks` checks if your machine is ready for it.
+
+### Changed
+
+- `OLLAMA_HOST` is read as Ollama reads it. A server on another computer is refused, because the power meter reads this one.
+- `run` checks the server, the models, the meter and the charger before it loads the benchmark. It makes no folder when EvalPlus is missing.
+- `doctor` says if the computer is on battery or in Low Power Mode.
+- On Linux each scored answer gets the full 4 GB of memory, whatever JoulePick itself uses.
+- On Windows every command that measures stops with one clear line.
+
+`run` does not continue a folder that 0.1.1 started. Finish it first. `report` still reads it.
 
 ## 0.1.1
 

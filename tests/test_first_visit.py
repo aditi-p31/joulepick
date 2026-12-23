@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
+import joulepick  # noqa: E402
 from joulepick import cli, mockollama, ollama as L, ownserver as V, owntasks as O, power as P, repeats, runner, scoring  # noqa: E402
 from joulepick import tasks as K  # noqa: E402
 import own_tasks_folder as F  # noqa: E402
@@ -497,13 +498,13 @@ class ResultFiles(Case):
                 patch.object(platform, "node", return_value="PLANTEDHOST"):
             r = self.measure()
         e = r["environment"]
-        self.assertEqual((r["schema_version"], r["tool_version"]), (1, "0.1.1"))
+        self.assertEqual((r["schema_version"], r["tool_version"]), (1, joulepick.__version__))
         self.assertEqual(sorted(e), ["machine", "meter", "model_server", "platform", "python", "ram_bytes"])
         self.assertEqual(e["model_server"], {"name": "Ollama", "version": "fake"})
         self.assertEqual((e["meter"]["source"], e["meter"]["kind"]), ("fakemeter", "power"))
         report = (self.out / "results/own_tasks_report.md").read_text()
         line = next(x for x in report.splitlines() if x.startswith("Run: "))
-        for x in (r["started_at"], "JoulePick 0.1.1", e["platform"], "Python " + e["python"], "Ollama fake"):
+        for x in (r["started_at"], "JoulePick " + joulepick.__version__, e["platform"], "Python " + e["python"], "Ollama fake"):
             self.assertIn(x, line)
         for f in (self.out / "results").iterdir():
             self.assertNotRegex(f.read_text(), "PLANTED|" + str(self.root))

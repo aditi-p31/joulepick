@@ -23,9 +23,9 @@ joulepick run --mock --out mock-run   # the whole pipeline with a stand-in serve
 
 The second command [fetches the benchmark data](#install) once. To measure for real, see [Quick start](#quick-start).
 
-## If you have version 0.1.0
+## If you have an older version
 
-Upgrade to 0.1.1. Finish any run you started with 0.1.0 first, because 0.1.1 does not continue it. Then run `pip install --upgrade joulepick`.
+Finish any run you started first, because a newer version does not continue it. Then run `pip install --upgrade joulepick`. The new version still reads finished folders.
 
 Version 0.1.1 fixes cases in which a report of 0.1.0 can be wrong or can lack a warning. The [changelog](https://github.com/aditi-p31/joulepick/blob/main/CHANGELOG.md) lists each case with its condition. The [release notes](https://github.com/aditi-p31/joulepick/blob/main/docs/release-notes-0.1.1.md) say how to check a run folder made with 0.1.0.
 
@@ -138,7 +138,7 @@ Exit 0 means the selected pair was checked. Read `export/results/report.md` priv
 
 ## Try the repeat comparison offline
 
-Version 0.1.0 supports `joulepick p1-check`. The repeat commands require version 0.1.1 or newer. To check a saved run without installing dependencies, run the following from the trusted checkout in a POSIX shell. The first line should print `joulepick 0.1.1`.
+Version 0.1.0 supports `joulepick p1-check`. The repeat commands require version 0.1.1 or newer. To check a saved run without installing dependencies, run the following from the trusted checkout in a POSIX shell. The first line should print `joulepick 0.2.0`.
 
 ```sh
 PYTHONPATH=src python3 -BS -m joulepick --version
@@ -163,7 +163,7 @@ If you have only historical exports, keep the comparison descriptive. A signific
 
 ## Use your own tasks
 
-`joulepick own-tasks` measures energy per solved task on tasks you bring: a JSONL file with an id and a prompt per line, and a built-in or own check that decides whether one answer is right. It is in this source tree and in no published package, 0.1.1 included. It ran twice with real models and a real meter (2026-12-22), on a machine that was not quiet, so no energy figure from these runs is stated. See [the guide](https://github.com/aditi-p31/joulepick/blob/main/docs/own-tasks.md).
+`joulepick own-tasks` measures energy per solved task on tasks you bring: a JSONL file with an id and a prompt per line, and a built-in or own check that decides whether one answer is right. It needs version 0.2.0 or newer. It ran twice with real models and a real meter (2026-12-22), on a machine that was not quiet, so no energy figure from these runs is stated. See [the guide](https://github.com/aditi-p31/joulepick/blob/main/docs/own-tasks.md).
 
 ## Why count energy per solved task
 
@@ -413,7 +413,7 @@ To cite the software itself, for example the tool you measured with:
 }
 ```
 
-This DOI covers all versions and resolves to the newest one. Each version also has its own DOI on Zenodo; version 0.1.1 is [10.5281/zenodo.25516402](https://doi.org/10.5281/zenodo.25516402) and version 0.1.0 is [10.5281/zenodo.24956806](https://doi.org/10.5281/zenodo.24956806).
+This DOI covers all versions and resolves to the newest one. Version 0.2.0 is not on Zenodo yet. Version 0.1.1 is [10.5281/zenodo.25516402](https://doi.org/10.5281/zenodo.25516402) and version 0.1.0 is [10.5281/zenodo.24956806](https://doi.org/10.5281/zenodo.24956806).
 
 The paper's data: [Zenodo package](https://doi.org/10.5281/zenodo.24016482) (power logs and analysis script) and the [Hugging Face dataset](https://huggingface.co/datasets/aditiPatodiya/code-llm-gguf-energy-per-solve) (per-task results). `CITATION.cff` has the same information for GitHub's "Cite this repository" button.
 

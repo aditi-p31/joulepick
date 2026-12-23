@@ -4,13 +4,14 @@ A benchmark asks somebody else's questions. Give JoulePick a file with yours, an
 
 ## Try it without a model
 
-This is new and not in the PyPI package yet, so get the source:
+You need version 0.2.0 or newer:
 
 <!-- not run by the tests -->
 ```sh
-git clone --depth 1 https://github.com/aditi-p31/joulepick
-python3 -m pip install --no-deps ./joulepick
+pip install -U --no-deps joulepick
 ```
+
+With `--no-deps` you skip EvalPlus, which only the benchmark commands need.
 
 Write a few tasks and start a simulated run. It takes about 15 seconds:
 

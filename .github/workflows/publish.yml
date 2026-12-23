@@ -1,9 +1,9 @@
-# Publishes to PyPI when a GitHub release is published. Needs a "trusted publisher" set up once on
+# Publishes to PyPI when a version tag such as v0.2.0 is pushed. Needs a "trusted publisher" set up once on
 # pypi.org for this repository and workflow (no token is stored anywhere).
 name: publish
 on:
-  release:
-    types: [published]
+  push:
+    tags: ["v[0-9]*"]
 jobs:
   check:
     # A separate job, so the test dependencies never run next to the PyPI permission below.
@@ -15,7 +15,7 @@ jobs:
           python-version: "3.12"
       - name: The release tag must be "v" plus the package version
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           version="$(PYTHONPATH=src python -c 'import joulepick; print(joulepick.__version__)')"
           if [ "$RELEASE_TAG" != "v$version" ]; then
@@ -27,6 +27,17 @@ jobs:
       - run: sh tests/run_all.sh
         env:
           PYTHON: python
+      - name: The built package works in a clean environment
+        run: |
+          pip install build && python -m build
+          for package in dist/*.whl dist/*.tar.gz; do
+            rm -rf clean && python -m venv clean
+            clean/bin/pip install --no-deps "$package"
+            clean/bin/joulepick --version
+            clean/bin/joulepick p1-check > /dev/null
+            printf '%s\n' '{"id": "sum", "prompt": "17 + 25?", "reference": "42"}' > tasks.jsonl
+            rm -rf trial && clean/bin/joulepick own-tasks --mock --tasks tasks.jsonl --match contains --out trial
+          done
   pypi:
     needs: check
     runs-on: ubuntu-latest

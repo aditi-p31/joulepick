@@ -4,13 +4,13 @@ New here? Start with the [short guide](own-tasks.md).
 
 `joulepick own-tasks` runs your tasks against models on your computer and reports joules per solved task. You bring a file of tasks, and you say how to tell a right answer.
 
-Status: this mode ran twice with real models and a real meter, on 2026-12-22, on a machine that was not quiet. That shows that it works. No energy figure from these runs is stated here. [What was run](#what-was-run) has the steps and what was not run. All other tests used a simulated server and a simulated meter. The mode is in the source tree. No published package has it, 0.1.1 included.
+Status: this mode ran twice with real models and a real meter, on 2026-12-22, on a machine that was not quiet. That shows that it works. No energy figure from these runs is stated here. [What was run](#what-was-run) has the steps and what was not run. All other tests used a simulated server and a simulated meter. It needs version 0.2.0 or newer.
 
 **The figures are not a benchmark score.** They describe your tasks and your check. Do not compare them with HumanEval+ or MBPP+ results, with the paper, or with a run on other tasks.
 
 ## Try it without a model
 
-You need Python 3.9 or newer on macOS or Linux. On Windows the command stops with one line that says so and exit status 2. This was simulated on a Mac and not run on Windows. In a virtual environment, run `python3 -m pip install --no-deps .` in this source tree. That is enough for this mode. Without `--no-deps`, pip also installs EvalPlus and its dependencies, which `joulepick run` needs and this mode does not use.
+You need Python 3.9 or newer on macOS or Linux. On Windows the command stops with one line that says so and exit status 2. This was simulated on a Mac and not run on Windows. In a virtual environment, run `python3 -m pip install -U --no-deps joulepick`. That is enough for this mode. Without `--no-deps`, pip also installs EvalPlus and its dependencies, which `joulepick run` needs and this mode does not use.
 
 Then paste this in an empty folder. It needs no model and no power meter:
 
@@ -349,11 +349,11 @@ In the run folder (default `joulepick-own-run`, or `joulepick-own-mock` with `--
 
 The JSON and the CSV hold no prompt and no answer unless you add `--include-text`. They do hold the task ids, the name of the tasks file, the model names, the server address of `--api openai` and the check command as you typed it, so keep private text and private paths out of those. The other folders hold the answers. Share the JSON and the CSV, not the run folder. `session.json` holds the full path of the meter program, which can contain your user name, and the server address. JoulePick keeps the path because it is part of the setup that repeated passes of `joulepick run` are compared by.
 
-If you publish figures from this mode, name the tasks, the check, the machine, the energy source and its scope, and the JoulePick version. A result says `tool_version` 0.1.1, and the published 0.1.1 does not have this mode, so the version alone does not name the code. Name the commit of the source tree too (`git rev-parse HEAD`). Do not call them a benchmark score, and do not state a difference that the notes say the run cannot show.
+If you publish figures from this mode, name the tasks, the check, the machine, the energy source and its scope, and the JoulePick version. A result has it as `tool_version`. If it says 0.1.1, it came from a source tree before 0.2.0: name the commit too. Do not call them a benchmark score, and do not state a difference that the notes say the run cannot show.
 
 Exit status: 0 the report is complete, also when a budget line says "no decision", unless you give `--require-decision`; 1 the command stopped with a message, or a check gave no verdict; 2 the options, the server address, the tasks file or the check cannot be used, or the system is Windows; 3 with `--require-decision` a budget has no decision (1 comes first when a check gave no verdict); 129, 130 or 143 stopped by a signal; 141 the program that read the output has closed it, as `head` does.
 
-`joulepick run`, `report`, `repeat-check`, `repeat-report` and `repeat-score` from this source tree refuse an own-tasks folder. They know it by `session.json`, or by the names of its block and result files when `session.json` is missing or damaged. **The published 0.1.1 does not have this refusal.** Its `report` command reads the folder and prints "solved = EvalPlus base and plus tests pass", which is wrong for your tasks. To write the results again, repeat the `own-tasks` command.
+`joulepick run`, `report`, `repeat-check`, `repeat-report` and `repeat-score` refuse an own-tasks folder. They know it by `session.json`, or by the names of its block and result files when `session.json` is missing or damaged. **Version 0.1.1 does not have this refusal.** Its `report` command reads the folder and prints "solved = EvalPlus base and plus tests pass", which is wrong for your tasks. To write the results again, repeat the `own-tasks` command.
 
 ## Another local server
 
