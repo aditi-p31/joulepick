@@ -663,7 +663,27 @@ def shared_notes(res, files):
     return out
 
 
-def decisions(res, files, min_solved, alt=None):
+def strict_objection(files, enough, best, close, loud):
+    """Require a supported energy comparison, leaving the original per-file estimates intact."""
+    if len(enough) < 2:
+        return "fewer than two eligible files to compare"
+    for tag, s in enough.items():
+        f = files[tag]
+        if s["solves"] < A.MIN_SOLVES:
+            return f"{tag} solved fewer than {A.MIN_SOLVES} tasks"
+        if (f["meter_readings"] < A.MIN_SAMPLES_FOR_TOL or f["tasks_without_reading"]
+                or 2 * sum(t["meter_readings"] == 1 for t in f["per_task"]) > f["tasks"]):
+            return f"{tag} has insufficient meter readings"
+        if tag in loud:
+            return f"{tag} has an unsteady idle baseline"
+    ties = [t for t in enough if t != best and math.isclose(enough[t]["jps"], enough[best]["jps"], rel_tol=1e-6)]
+    unresolved = list(dict.fromkeys(ties + close))
+    if unresolved:
+        return f"no clear energy advantage for {best} over " + ", ".join(unresolved)
+    return None
+
+
+def decisions(res, files, min_solved, alt=None, strict=False):
     """One row per --budget-gb: the file with the lowest J/solved among those that fit and solved enough tasks.
 
     select.picks decides what fits, select.frontier (cheapest first) decides what is cheapest, and the pick, the
@@ -681,6 +701,8 @@ def decisions(res, files, min_solved, alt=None):
              "most_solved": row["pick"], "most_solved_label": row["label"]}
         out.append(d)
         if why:
+            # A partial run cannot identify a winner, even by its solved count.
+            d.update(most_solved=None, most_solved_label=None)
             d["withheld_because"] = "not valid: see flags (" + ", ".join(why) + ")" + "".join(
                 f"; {t} is not among the files that fit, but it has answers without a verdict" for t in other)
             continue
@@ -703,6 +725,13 @@ def decisions(res, files, min_solved, alt=None):
                 f"{other} with one idle baseline for the whole run, and more with the idle window before each file. Close "
                 "other programs and run again in a new --out folder")
             continue
+        close = [t for t in enough if t != best and not_apart(res, best, t)]
+        loud = [t for t in fits if any(n.startswith(NOT_QUIET) for n in files[t].get("notes", ()))]
+        if strict:
+            objection = strict_objection(files, enough, best, close, loud)
+            if objection:
+                d["withheld_because"] = "strict decision withheld because " + objection
+                continue
         d["file"] = best
         mine, top = summary[best], row["pick"]
         if len(fits) == 1:
@@ -719,17 +748,15 @@ def decisions(res, files, min_solved, alt=None):
         if unread:
             d["cautions"].append("tasks without a meter reading of their own, so the energy is rough: "
                                  + ", ".join(f"{t} {x}" for t, x in unread.items()))
-        close = [t for t in enough if t != best and not_apart(res, best, t)]
         if close:
             d["cautions"].append("this run cannot tell it apart on J/solved from " + ", ".join(close))
-        loud = [t for t in fits if any(n.startswith(NOT_QUIET) for n in files[t].get("notes", ()))]
         if loud and len(fits) > 1:
             d["cautions"].append("another program may have been active in the idle window before " + ", ".join(loud)
                                  + ", so the energy figures of this run are less certain. See the notes")
     return out
 
 
-def summarize(run_dir, tasks, budgets=(), min_solved=None, include_text=False):
+def summarize(run_dir, tasks, budgets=(), min_solved=None, include_text=False, strict=False):
     """The own-tasks result as one JSON-safe dict, and the full analysis it comes from."""
     res = A.analyze(run_dir, budgets=budgets, sensitivity=False)
     alt = own_idle(run_dir, res, budgets)
@@ -751,13 +778,11 @@ def summarize(run_dir, tasks, budgets=(), min_solved=None, include_text=False):
         elif not s["energy_j"] > 0:
             why = "the energy of its tasks was not above idle"
             warnings.append(why)
-        said = None
         if count["error"]:
             first = next(t for t, c in checks.items() if c["status"] == "error")
             warnings = [w for w in warnings if not w.endswith("inconsistent scoring records")]   # said better below
             warnings.append(f"the check failed to give a verdict on {count['error']} answers, first {first!r}, "
-                            f"exit code {checks[first]['exit_code']}")
-            said = escaped(" ".join(checks[first]["stderr"].split())) or "no message"
+                            f"exit code {checks[first]['exit_code']}. See the private verdicts in blocks/")
         if count["timeout"]:
             notes.append(f"{count['timeout']} checks ran past {own['check']['timeout_s']:g} s and count as not solved")
         tb = sum(1 for c in checks.values() if c["status"] == "fail" and c.get("traceback"))
@@ -767,6 +792,13 @@ def summarize(run_dir, tasks, budgets=(), min_solved=None, include_text=False):
         few = f"J/solve rests on only {s['solves']} solved tasks"            # the shared note, in this report's words
         notes = [n.replace("J/solve ", "J/solved ") if n == few else n for n in notes if n != few or not why]
         rows = {tid: v for (_, tid), v in res["per_task"][tag].items()}
+        if sess["settings"].get("api") == "openai":
+            # Older clients wrote the requested name as 'model' even when another backend answered.
+            # The second field lets us distinguish these rows when resuming or rescoring a folder.
+            if any(v["m"].get("model") != tag or v["m"].get("requested_model") != tag
+                   or v["m"].get("role") != "assistant" for v in rows.values()):
+                why = "the saved metrics do not confirm which model answered every task"
+                warnings.append(why + ". Measure again in a new --out folder")
         ctx = sess["settings"]["num_ctx"]
         full = sum(1 for v in rows.values() if ctx and
                    (v["m"].get("prompt_eval_count") or 0) + (v["m"].get("eval_count") or 0) >= ctx)
@@ -804,7 +836,7 @@ def summarize(run_dir, tasks, budgets=(), min_solved=None, include_text=False):
                       "energy_j": s["energy_j"],
                       "joules_per_solved_task": None if why else s["jps"], "undefined_because": why,
                       "ratio_to_reference": None, "ratio_ci95": None, "warnings": warnings, "notes": notes,
-                      "check_said": said, "per_task": per_task}
+                      "per_task": per_task}
     ref = res["reference"]
     for tag, f in files.items():
         if f["joules_per_solved_task"] is not None and files[ref]["joules_per_solved_task"]:
@@ -827,7 +859,7 @@ def summarize(run_dir, tasks, budgets=(), min_solved=None, include_text=False):
            "server_reported_fingerprints": own.get("server_reported_fingerprints"),
            "energy_rule": res["rule"], "idle_rule": res["idle_mode"], "idle_w": res["idle_pooled_w"], "reference": ref,
            "files": files, "excluded": res["excluded"], "notes": notes, "min_solved": n_min if budgets else None,
-           "budgets": decisions(res, files, n_min, alt)}
+           "strict_decision": strict, "budgets": decisions(res, files, n_min, alt, strict)}
     return R.json_safe(out)
 
 
@@ -886,6 +918,8 @@ def text_report(r):
     if r["budgets"]:
         out += ["", f"Decision per listed-size budget{sim}: the lowest J/solved among the files that fit and solved at least "
                     f"{r['min_solved']} of {r['n_tasks']} tasks."]
+        if r.get("strict_decision"):
+            out.append("Strict mode requires a clear energy advantage over every other eligible file.")
         for d in r["budgets"]:
             f = r["files"].get(d["file"])
             out.append(f"  {R.budget_text(d['budget_gb'])} GB: " + (
@@ -896,7 +930,6 @@ def text_report(r):
     und = [f"  - {t}: J/solved is undefined, {f['undefined_because']}" for t, f in r["files"].items()
            if f["undefined_because"]]
     flags = [f"  - {t}: {w}" for t, f in r["files"].items() for w in f["warnings"]]
-    flags += [f"  - {t}: the check said: {f['check_said']}" for t, f in r["files"].items() if f["check_said"]]
     for title, lines in (
             ("Undefined:", und),
             ("Excluded files:", [f"  - {t}: {'; '.join(why)}" for t, why in r["excluded"].items()]),
@@ -942,13 +975,10 @@ def write_text(path, text):
 
 def write_results(run_dir, tasks, args):
     try:
-        r = summarize(run_dir, tasks, args.budget_gb, args.min_solved, args.include_text)
+        r = summarize(run_dir, tasks, args.budget_gb, args.min_solved, args.include_text, args.strict_decision)
         txt, table = text_report(r), csv_text(r, args.include_text)
     except (LookupError, TypeError, AttributeError, ValueError, ArithmeticError, RecursionError) as e:
         raise SystemExit(f"{run_dir} is damaged and no report was written ({type(e).__name__}: {e}); use a new --out folder")
-    if not args.include_text:                  # the check's own message can quote an answer
-        for f in r["files"].values():
-            del f["check_said"]
     out = os.path.join(run_dir, "results")
     os.makedirs(out, exist_ok=True)
     fence = "```"
@@ -1011,6 +1041,9 @@ def parser():
                    help="with --budget-gb: only files that solved at least N tasks (default: more than half)")
     p.add_argument("--require-decision", action="store_true",
                    help=f"with --budget-gb: exit with status {NO_DECISION} when a budget has no decision (default: status 0)")
+    p.add_argument("--strict-decision", action="store_true",
+                   help="with --budget-gb, require at least two eligible files and a clear energy winner. "
+                        "Implies --require-decision")
     p.add_argument("--include-text", action="store_true",
                    help="put the prompts and the answers into the JSON and CSV result files (default: leave them out)")
     p.add_argument("--out", help="run folder (resumable; default ./joulepick-own-run, with --mock ./joulepick-own-mock)")
@@ -1047,6 +1080,10 @@ def parse(argv=None):
         p.error("--budget-gb names a budget twice")
     if a.min_solved and not a.budget_gb:
         p.error("--min-solved needs --budget-gb")
+    if a.strict_decision and not a.budget_gb:
+        p.error("--strict-decision needs --budget-gb")
+    if a.strict_decision:
+        a.require_decision = True
     if a.require_decision and not a.budget_gb:
         p.error("--require-decision needs --budget-gb")
     if a.request_timeout and a.request_timeout > REQUEST_TIMEOUT_MAX_S:

@@ -66,6 +66,11 @@ class AgentSkill(unittest.TestCase):
             self.assertRegex(task["reference"], task.get("pattern", "."))
         self.assertNotRegex("billing, bug or other", tasks[1]["pattern"])
         self.assertRegex("Billing.", tasks[1]["pattern"])
+        self.assertNotRegex("not billing", tasks[1]["pattern"])
+        for args in commands(self.text):
+            if args[:1] == ["own-tasks"] and "--match" in args:
+                self.assertEqual(args[args.index("--match") + 1], "regex")
+                self.assertTrue(all(task.get("pattern") for task in tasks))
 
     def test_the_format(self):
         """https://agentskills.io/specification, and names that no agent refuses"""

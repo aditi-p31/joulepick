@@ -57,6 +57,8 @@ joulepick own-tasks --tasks tasks.jsonl --match contains \
 
 ## Get a result you can trust
 
+- **Use exact matching for a label.** With `contains`, even "not billing" can pass a check for "billing". To accept case or punctuation differences, give every task a whole-answer pattern and use `--match regex`.
+- **Check the budget decision.** [Strict mode](own-tasks-reference.md#strict-budget-decisions) in this checkout can withhold a pick when the energy comparison is inconclusive.
 - **Use at least ten tasks.** With fewer, JoulePick cannot say if a difference in energy is real.
 - **Ask for answers that take a few seconds.** One word is often too quick for the power meter.
 - **Plug in your laptop** and close other programs.

@@ -27,6 +27,10 @@ class OllamaError(RuntimeError):
     pass
 
 
+class WrongReply(OllamaError):
+    """A different responder cannot be repaired by retrying the same task."""
+
+
 def ollama_address(text):
     """The address to ask, read from --host or OLLAMA_HOST as Ollama reads OLLAMA_HOST (envconfig/config.go, Host and
     ConnectableHost, read on 2026-12-22): quotes and spaces around it go. Without a scheme the port is 11434 unless

@@ -213,6 +213,43 @@ class Budget(Case):
         r = self.report({k: dict(v) for k, v in self.MODELS.items()}, *args)
         return r, {d["budget_gb"]: d for d in r["budgets"]}
 
+    def test_strict_mode_withholds_ties_regardless_of_order_and_preserves_estimates(self):
+        for names in (("a", "b"), ("b", "a")):
+            models = {name: {"answers": "y" * 12} for name in names}
+            estimated = self.report(models, "--budget-gb", "2", "--require-decision")
+            self.assertEqual(self.rc, 0)
+            self.assertIn(estimated["budgets"][0]["file"], names)
+            with redirect_stderr(io.StringIO()):
+                strict = self.report(models, "--budget-gb", "2", "--strict-decision")
+            self.assertEqual(self.rc, 3)
+            self.assertTrue(strict["strict_decision"])
+            self.assertIsNone(strict["budgets"][0]["file"])
+            self.assertIn("no clear energy advantage", strict["budgets"][0]["withheld_because"])
+            self.assertEqual(strict["files"], estimated["files"])
+
+    def test_strict_mode_checks_each_budget_and_all_competitors(self):
+        models = {"a": {"answers": "y" * 12, "gb": 1},
+                  "b": {"answers": "y" * 12, "gb": 2, "busy_w": 9},
+                  "c": {"answers": "y" * 12, "gb": 3, "busy_w": [4, 8.2] * 6}}
+        with redirect_stderr(io.StringIO()):
+            r = self.report(models, "--budget-gb", "1,2,3", "--strict-decision")
+        self.assertEqual(self.rc, 3)
+        self.assertEqual([d["file"] for d in r["budgets"]], [None, "a", None])
+        self.assertIn("fewer than two", r["budgets"][0]["withheld_because"])
+        self.assertIn("no clear energy advantage", r["budgets"][-1]["withheld_because"])
+        self.report(models, "--budget-gb", "2", "--strict-decision")
+        self.assertEqual(self.rc, 0)
+
+    def test_strict_mode_requires_enough_readings_and_solves(self):
+        for kw, reason in (({"task_s": [0.001] * 6 + [0.2] * 6}, "meter readings"),
+                           ({"answers": "y" * 9 + "nnn"}, "solved fewer"),
+                           ({"idle": [4.0] * 100}, "unsteady idle")):
+            models = {"a": {"answers": "y" * 12}, "b": {"answers": "y" * 12, "busy_w": 12, **kw}}
+            with redirect_stderr(io.StringIO()):
+                r = self.report(models, "--budget-gb", "2", "--strict-decision")
+            self.assertEqual(self.rc, 3)
+            self.assertIn(reason, r["budgets"][0]["withheld_because"])
+
     def test_lowest_joules_among_files_that_fit_and_solved_enough(self):
         r, d = self.rows("--budget-gb", "0.5,1", "--budget-gb", "2,4")
         self.assertEqual(r["min_solved"], 7)                                    # more than half of 12
@@ -297,7 +334,7 @@ class Budget(Case):
 
     def test_bad_values(self):
         for args in (["--budget-gb", "0"], ["--budget-gb", "x"], ["--budget-gb", "nan"], ["--budget-gb", "2,2"],
-                     ["--budget-gb", "2", "--min-solved", "0"], ["--min-solved", "2"]):
+                     ["--budget-gb", "2", "--min-solved", "0"], ["--min-solved", "2"], ["--strict-decision"]):
             with self.subTest(args=args), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as e:
                 O.parse(["--mock", "--tasks", "t", "--match", "exact", *args])
             self.assertEqual(e.exception.code, 2)
@@ -344,13 +381,16 @@ class Files(Case):
         return (res / "own_tasks_result.json").read_text(), (res / "own_tasks_per_task.csv").read_text()
 
     def test_no_prompt_or_answer_text_without_the_option(self):
-        for blob in self.run_marked():
+        j, c = self.run_marked()
+        for blob in (j, c, self.text, (self.out / "results/own_tasks_report.md").read_text()):
             for mark in ("PROMPTMARK", "ANSWERMARK", "NOTEMARK"):
                 self.assertNotIn(mark, blob)
-        self.assertIn("the check said: x,\"y\" ANSWERMARK", self.text)          # the screen and the text report quote it
+        self.assertIn("exit code 5", self.text)
+        self.assertIn("ANSWERMARK", next((self.out / "blocks").glob("*/*.serial.jsonl")).read_text())
 
     def test_include_text(self):
         j, c = self.run_marked("--include-text")
+        self.assertNotIn("ANSWERMARK", self.text + (self.out / "results/own_tasks_report.md").read_text())
         r = json.loads(j)["files"]["a:1"]["per_task"]
         self.assertEqual((r[1]["prompt"], r[1]["answer"]), ("PROMPTMARK 1", 'x,"y" ANSWERMARK \0'))
         rows = list(csv.DictReader(io.StringIO(c, newline="")))
@@ -384,7 +424,7 @@ class Files(Case):
 class OtherServer(Case):
     """--api openai against a stand-in. No llama.cpp, LM Studio or vLLM was run."""
 
-    def serve(self, busy, answer="yes", why="stop", special=None, fingerprints=(), listed=("org/a", "b")):
+    def serve(self, busy, answer="yes", why="stop", special=None, fingerprints=(), listed=("org/a", "b"), reported=None):
         """special: {prompt: (message, finish reason)} for replies that differ from the usual one.
         fingerprints: the system_fingerprint of each reply in turn, the last one repeated. Without it replies have none."""
         self.bodies, outer = [], self
@@ -415,7 +455,8 @@ class OtherServer(Case):
                 message, end = (special or {}).get(body["messages"][0]["content"], ({"content": answer}, why))
                 n = len(outer.bodies) - 1
                 extra = {"system_fingerprint": fingerprints[min(n, len(fingerprints) - 1)]} if fingerprints else {}
-                self.reply({**extra, "model": "whatever", "choices": [{"message": dict({"role": "assistant"}, **message),
+                name = (reported or {}).get(n, body["model"])
+                self.reply({**extra, "model": name, "choices": [{"message": dict({"role": "assistant"}, **message),
                                                               "finish_reason": end}],
                             "usage": {"completion_tokens": 5, "prompt_tokens": 7}})
         s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -451,6 +492,54 @@ class OtherServer(Case):
         self.assertEqual({t: f["solved"] for t, f in r["files"].items()}, dict.fromkeys(names, 2))
         self.assertEqual(r["excluded"], {})
         self.assertFalse([p.name for p in (self.root / "run/blocks").iterdir() if p.name.startswith(".")])
+
+    def test_fallback_on_load_or_on_one_task_stops_without_retry(self):
+        for n, name in ((0, "fallback"), (2, "fallback"), (1, None)):
+            with self.subTest(request=n, model=name):
+                shutil.rmtree(self.root / "run", ignore_errors=True)
+                with self.assertRaisesRegex(SystemExit, "server reported 'fallback'|did not identify"):
+                    self.go("org/a=1", "b=1", reported={n: name})
+                self.assertEqual(len(self.bodies), n + 1)
+                block = json.loads(next((self.root / "run/blocks").glob("*/block.json")).read_text())
+                self.assertFalse(block["complete"])
+                self.assertFalse((self.root / "run/results/own_tasks_result.json").exists())
+
+    def test_wrong_role_stops_the_run(self):
+        with self.assertRaisesRegex(SystemExit, "one assistant reply"):
+            self.go("org/a=1", special={"p a": ({"role": "user", "content": "yes"}, "stop")})
+        self.assertEqual(len(self.bodies), 2)
+
+    def test_fallback_to_completed_model_does_not_create_a_winner(self):
+        with self.assertRaisesRegex(SystemExit, "requested model 'b' but the server reported 'org/a'"):
+            self.go("org/a=1", "b=1", reported={4: "org/a"})
+        r = json.loads((self.root / "run/results/own_tasks_result.json").read_text())
+        self.assertEqual(list(r["files"]), ["org/a"])
+        decision = r["budgets"][0]
+        self.assertIsNone(decision["file"])
+        self.assertIsNone(decision["most_solved"])
+        self.assertIn("not valid: see flags (b)", decision["withheld_because"])
+        self.assertIn("not measured yet", " ".join(r["excluded"]["b"]))
+
+    def test_rescore_withholds_unattributed_or_mixed_model_metrics(self):
+        r = self.go("org/a=1")
+        self.assertEqual(r["budgets"][0]["file"], "org/a")
+        run = self.root / "run"
+        path = next((run / "blocks").glob("*/*.metrics.jsonl"))
+        rows = [json.loads(x) for x in path.read_text().splitlines()]
+        self.assertTrue(all(row["model"] == row["requested_model"] == "org/a" for row in rows))
+        for key in ("model", "requested_model"):
+            changed = [dict(row) for row in rows]
+            if key == "requested_model":
+                del changed[-1][key]
+            else:
+                changed[-1][key] = "fallback"
+            path.write_text("".join(json.dumps(row) + "\n" for row in changed))
+            args = O.parse(["--rescore", "--out", str(run), "--tasks", str(self.root / "tasks.jsonl"),
+                            "--match", "exact", "--budget-gb", "2"])
+            with redirect_stdout(io.StringIO()):
+                result = O.run(args)
+            self.assertIsNone(result["budgets"][0]["file"])
+            self.assertIn("which model", result["files"]["org/a"]["undefined_because"])
 
     def test_names_that_would_share_a_folder(self):
         with self.assertRaisesRegex(SystemExit, "would share one folder"):

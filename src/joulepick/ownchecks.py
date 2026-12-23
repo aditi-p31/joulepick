@@ -308,7 +308,7 @@ class Check:
             if r["status"] != "pass":
                 raise BadInput(f"the check does not pass the reference answer of task {t['id']!r} "
                                f"({r['status']}, exit code {r['exit_code']}). Nothing was measured."
-                               + "".join("\n" + escaped(x.expandtabs()) for x in r["stderr"].splitlines()))
+                               + (" Check output withheld because it may contain private text." if r["stderr"] else ""))
         if with_ref:
             log(f"check: {len(with_ref)}/{len(with_ref)} reference answers pass")
         return len(with_ref)

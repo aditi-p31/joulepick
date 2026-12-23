@@ -335,7 +335,7 @@ There is no significance test for energy in this mode.
 
 In the run folder (default `joulepick-own-run`, or `joulepick-own-mock` with `--mock`):
 
-- `results/own_tasks_report.md`: the report alone. On the screen the progress lines and the report both go to standard output, as with `joulepick run`. The report can quote the message of a failed check, and that message can quote an answer;
+- `results/own_tasks_report.md`: the report alone. On the screen the progress lines and the report both go to standard output, as with `joulepick run`. In this source checkout, failed checks show the task id and exit code. Private verdict files in `blocks/` retain the last part of checker error output. The reference preflight suppresses error output. Inspect reports from older versions for quoted answers before sharing.
 - `results/own_tasks_result.json`: `schema` is `joulepick-own-tasks` and `schema_version` is 1. It holds the SHA-256 of the tasks file, the check, the settings, the energy source and scope, and for each model the listed size, tasks solved, energy, joules per solved task, ratio, the number of meter readings, the number of tasks without one, and the verdict, seconds, joules and `meter_readings` of every task. With `--api openai`, `server_reported_fingerprints` has the fingerprints per model. `budgets` has one entry per budget: `file` is `null` when there is no decision, and `withheld_because` has the reason. Two keys were added on 2026-12-22:
   - `environment`: `platform` (operating system and release), `machine` (architecture), `python`, `ram_bytes`, `model_server` (`name` and `version`; the version is `null` with `--api openai`) and `meter` (`source`, `version` and `kind`);
   - `power_source`, for each model under `files`: `before` and `after`, each `mains`, `battery` or `null` when it was not read. It is `null` as a whole for a model that was measured before this was recorded;
@@ -347,13 +347,21 @@ In the run folder (default `joulepick-own-run`, or `joulepick-own-mock` with `--
 
 `verdict` is `pass`, `fail`, `timeout` or `no verdict`. A simulated run has `"simulated": true` in the JSON, `1` in the column `simulated` of the CSV, and the word SIMULATED at the top of the report.
 
-The JSON and the CSV hold no prompt and no answer unless you add `--include-text`. They do hold the task ids, the name of the tasks file, the model names, the server address of `--api openai` and the check command as you typed it, so keep private text and private paths out of those. The other folders hold the answers. Share the JSON and the CSV, not the run folder. `session.json` holds the full path of the meter program, which can contain your user name, and the server address. JoulePick keeps the path because it is part of the setup that repeated passes of `joulepick run` are compared by.
+The JSON and the CSV hold no prompt and no answer unless you add `--include-text`. They do hold the task ids, the name of the tasks file, the model names, the server address of `--api openai` and the check command as you typed it, so keep private text and private paths out of those. The other folders hold the answers. Review the JSON and CSV before sharing. Keep the full run folder private. `session.json` holds the full path of the meter program, which can contain your user name, and the server address. JoulePick keeps the path because it is part of the setup that repeated passes of `joulepick run` are compared by.
 
 If you publish figures from this mode, name the tasks, the check, the machine, the energy source and its scope, and the JoulePick version. A result has it as `tool_version`. If it says 0.1.1, it came from a source tree before 0.2.0: name the commit too. Do not call them a benchmark score, and do not state a difference that the notes say the run cannot show.
 
 Exit status: 0 the report is complete, also when a budget line says "no decision", unless you give `--require-decision`; 1 the command stopped with a message, or a check gave no verdict; 2 the options, the server address, the tasks file or the check cannot be used, or the system is Windows; 3 with `--require-decision` a budget has no decision (1 comes first when a check gave no verdict); 129, 130 or 143 stopped by a signal; 141 the program that read the output has closed it, as `head` does.
 
 `joulepick run`, `report`, `repeat-check`, `repeat-report` and `repeat-score` refuse an own-tasks folder. They know it by `session.json`, or by the names of its block and result files when `session.json` is missing or damaged. **Version 0.1.1 does not have this refusal.** Its `report` command reads the folder and prints "solved = EvalPlus base and plus tests pass", which is wrong for your tasks. To write the results again, repeat the `own-tasks` command.
+
+## Strict budget decisions
+
+In this source checkout, add `--strict-decision` to `--budget-gb` when a job needs evidence that one file used less energy per solved task than its alternatives. Check `joulepick own-tasks --help` for availability in an installed version. This option implies `--require-decision` and works with `--rescore`. A withheld choice sets `file` to `null`, gives the reason in `withheld_because` and returns status 3 unless another error takes precedence. The JSON records `strict_decision`. The individual estimates remain available.
+
+Strict mode needs at least two files that fit and meet the solve threshold. Every eligible file must have at least ten solves, a quiet idle window, at least 50 meter readings across its tasks and at least one reading per task. The mode also withholds a choice if more than half the tasks had only one reading. A tie within one part per million, a missing paired interval or a pairwise 95% interval that includes a ratio of 1 prevents a choice between the cheapest file and a competitor. These intervals are descriptive and pairwise. They do not guarantee a winner across repeated experiments.
+
+Without this option the usual decision rule still gives estimates with cautions. The older `--require-decision` alone only checks whether that rule chose a file.
 
 ## Another local server
 
@@ -366,6 +374,8 @@ joulepick own-tasks --tasks tasks.jsonl --match contains --budget-gb 4 \
 ```
 
 - Give each model the name the server lists. JoulePick does not read a file size from the server, so write it after `=` in GB. Without a size the budget lines leave the model out.
+- This source checkout checks that the warm-up and each task return one assistant reply naming the requested model exactly. A missing or different name stops the run. Check any fallback or alias on the server before retrying. A matching name cannot verify the underlying weights.
+- For completed tasks, the private metrics keep `requested_model` alongside the reported `model`. Older OpenAI-compatible runs saved only the requested name. A rescore with missing or inconsistent identity fields withholds energy per solve and budget selection for affected files. Start a new measurement in another folder.
 - The address must be on this computer, because the meter reads this computer. JoulePick cannot see when an address on this computer leads to another one, as with an SSH tunnel. Do not measure that way.
 - `joulepick doctor --own-tasks --base-url URL` checks the meter, this server and the power source. It says so when the address may lack `/v1` at its end.
 - JoulePick does not ask the server to unload a model. Some servers have their own way to do it. A model that stays loaded is part of the idle baseline and can slow the next one. For a clean comparison let the server hold one model at a time.

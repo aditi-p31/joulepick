@@ -9,7 +9,7 @@ import math
 import time
 import urllib.error
 
-from .ollama import Ollama, OllamaError, local_address
+from .ollama import Ollama, OllamaError, WrongReply, local_address
 
 
 def base_url(text):
@@ -106,6 +106,15 @@ class OpenAIClient(Ollama):
             raise OllamaError("missing or invalid chat reply") from e
         if not isinstance(text, (str, type(None))) or why not in ("stop", "length") or tools:
             raise OllamaError(f"the reply has no finished text (finish_reason {why!r})")
+        # Check the warm-up as well as every task. A proxy can route a listed name to a fallback.
+        reported = r.get("model")
+        if not isinstance(reported, str) or not reported.strip():
+            raise WrongReply(f"the server did not identify the model that answered {model!r}")
+        if reported != model:
+            raise WrongReply(f"requested model {model!r} but the server reported {reported!r}. "
+                             "Check the model name and any fallback or alias on the server")
+        if message.get("role") != "assistant" or message.get("function_call") or len(r["choices"]) != 1:
+            raise WrongReply("expected one assistant reply without a function call")
         return text, why, r, wall
 
     def chat(self, model, prompt, max_tokens=768, num_ctx=None, seed=42):
@@ -119,5 +128,5 @@ class OpenAIClient(Ollama):
         usage = r.get("usage")
         counts = [usage.get(k) if isinstance(usage, dict) else None for k in ("completion_tokens", "prompt_tokens")]
         out, inp = (c if type(c) is int and c >= 0 else None for c in counts)
-        return {"model": model, "message": {"role": "assistant", "content": text}, "done": True, "done_reason": why,
+        return {"model": r["model"], "message": {"role": "assistant", "content": text}, "done": True, "done_reason": why,
                 "eval_count": out, "prompt_eval_count": inp}, wall

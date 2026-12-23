@@ -410,13 +410,14 @@ class Folder(unittest.TestCase):
         self.tasks, self.out = F.make(self.root / "own", self.rows, {"m:1": {"answers": ["a", "b", "c"]}}, (None, "true"))
         rc, out, _ = self.go("--rescore", "--check", f'"{PY}" -c "{prog}"')
         self.assertEqual(rc, 1)
-        self.assertIn("the check said: \\x1b[2J\\x1b[31mhi", out)
+        self.assertNotIn("the check said", out)
         self.assertNotIn("\x1b", out + (self.out / "results/own_tasks_report.md").read_text())
         task = {"id": "t", "prompt": "p", "reference": "r"}
         with self.assertRaises(C.BadInput) as e:
             C.Check(f'"{PY}" -c "{prog}"', None, 60, [task], "sha").try_references([task], print)
         self.assertNotIn("\x1b", str(e.exception))
-        self.assertIn("hi", str(e.exception))
+        self.assertNotIn("31mhi", str(e.exception))
+        self.assertIn("Check output withheld", str(e.exception))
 
     def test_rescore_refuses_the_options_of_the_meter_and_the_server(self):
         before = self.snapshot()

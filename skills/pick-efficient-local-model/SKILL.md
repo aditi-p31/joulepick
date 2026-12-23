@@ -42,7 +42,7 @@ python3 -m pip install -U --no-deps joulepick
 One JSON object per line in `tasks.jsonl`. Take real prompts of the user, at least ten. If there are fewer, prepare the file with those and ask for more. Do not invent the right answers.
 
 ```json
-{"id": "lisbon", "prompt": "In which country is Lisbon? Explain in two sentences.", "reference": "Portugal"}
+{"id": "lisbon", "prompt": "In which country is Lisbon? Reply with the country name only.", "reference": "Portugal", "pattern": "(?i)^\\W*Portugal\\W*$"}
 {"id": "mail-1", "prompt": "Is this mail about billing, a bug or other? Answer with one word. Mail: I was charged twice.", "reference": "billing", "pattern": "(?i)^\\W*billing\\W*$"}
 ```
 
@@ -56,7 +56,7 @@ Say what a right answer is:
 | `--match regex` | the `pattern` of the task, a Python regular expression, is found in the answer |
 | `--check COMMAND` | the user's own script, started with the file of the answer, exits with 0 |
 
-Capital letters count, except in a pattern that starts with `(?i)`. To sort into labels use `regex` with a pattern for the whole answer, as in the second line above. With `contains`, an answer that lists all labels would always be right.
+Use one grading rule for the whole file. The two examples above both have a whole-answer pattern. Use `--match regex` for those examples or `--match exact` for strict labels. With `contains`, even "not billing" passes a check for "billing". Use a separate task file and a suitable grading rule for free text.
 
 An answer of one word can be too quick for the meter. Ask for a few sentences where it fits the task. If it must stay short, trust `solved` more than the energy.
 
@@ -67,7 +67,7 @@ Show the tasks to the user before you measure. The result is only as good as the
 The trial takes about 15 seconds and finds mistakes in the file:
 
 ```sh
-joulepick own-tasks --mock --tasks tasks.jsonl --match contains
+joulepick own-tasks --mock --tasks tasks.jsonl --match regex
 ```
 
 Then see what is missing for a real run:
@@ -79,7 +79,7 @@ joulepick doctor --own-tasks
 On a Mac it needs the free meter `macmon` (`brew install macmon`). Ask before you install it. Then measure:
 
 ```sh
-joulepick own-tasks --tasks tasks.jsonl --match contains MODEL_A MODEL_B
+joulepick own-tasks --tasks tasks.jsonl --match regex MODEL_A MODEL_B
 ```
 
 - `ollama list` shows the names of the models. If the command is not found or Ollama is not running, ask the user to install or start it. JoulePick downloads no model by itself.
@@ -88,7 +88,7 @@ joulepick own-tasks --tasks tasks.jsonl --match contains MODEL_A MODEL_B
 - A Mac must be plugged in, or the run stops. Ask the user to close other programs and not to use the computer. Do not run anything else in this time.
 - For a run at night the lid stays open. JoulePick keeps a Mac awake while it runs, but not with a closed lid.
 - Another local server: add `--api openai --base-url http://127.0.0.1:8080/v1`.
-- For a size limit in GB: add `--budget-gb 4`.
+- For a size limit in GB add `--budget-gb 4`. If `joulepick own-tasks --help` lists `--strict-decision`, add it when a job must stop on an inconclusive energy comparison.
 - If a run stops, repeat the same command. It goes on where it was. For a new run give a new folder with `--out`.
 
 ## 5. Tell the user
@@ -100,8 +100,8 @@ Read the table and all notes below it. The columns are `solved` and `J/solved`.
 3. The ratio between two models, for example "half the energy". The joules are estimates of this computer. Do not compare them with other computers, other tasks or a benchmark.
 4. Lines with `SIMULATED` come from `--mock`. Never report them as a result.
 
-Exit code 0 means that the run is done. Any other code means that there is no full result: give the printed reason.
+Read the budget lines even on exit 0. A report can contain estimates with cautions or no decision. Exit 3 means at least one requested decision was withheld. For other nonzero codes, give the printed reason.
 
-The files in `results` hold no prompts and no answers unless `--include-text` is used. Other files in the run folder hold them. Do not share that folder without asking.
+Keep the run folder private. Before sharing a report, inspect task IDs, model names, paths, server addresses and check commands. Older versions can quote checker errors containing answers in Markdown and terminal output. With `--include-text` the JSON and CSV also contain prompts and answers.
 
 More: https://github.com/aditi-p31/joulepick/blob/main/docs/own-tasks.md

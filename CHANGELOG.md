@@ -2,6 +2,13 @@
 
 Every version is on [PyPI](https://pypi.org/project/joulepick/#history).
 
+## Unreleased
+
+- `own-tasks` checks the model ID on every OpenAI-compatible reply, including warm-up. A fallback or an incomplete measurement can no longer silently produce a budget winner.
+- Error text from a custom checker stays out of the terminal and reports. Inspect the private verdicts in `blocks/` for details.
+- [`--strict-decision`](docs/own-tasks-reference.md#strict-budget-decisions) withholds ambiguous energy comparisons. Existing runs still show estimates by default.
+- The main help and README now feature the workload simulation alongside the paper and coding benchmark.
+
 ## 0.2.0
 
 ### New

@@ -192,12 +192,14 @@ def cmd_p1check(a):
 def parser():
     p = argparse.ArgumentParser(
         prog="joulepick",
-        description="Measure energy per solved coding task for local model files and pick one per size budget.",
-        epilog="On your own tasks instead of a benchmark: joulepick own-tasks --help")
+        description="Compare local models by tasks solved and energy per solved task.",
+        epilog="Try your own tasks without a model or meter: joulepick own-tasks --mock --tasks tasks.jsonl --match exact")
     p.add_argument("--version", action="version", version=f"joulepick {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    r = sub.add_parser("run", help="measure model files (Ollama tags) on this machine")
+    # The command dispatcher uses the full parser in owntasks.py.
+    sub.add_parser("own-tasks", help="measure models on your own tasks, or try a simulation with --mock")
+    r = sub.add_parser("run", help="run the coding benchmark on this machine, including generated code")
     r.add_argument("models", nargs="*", help="Ollama tags, e.g. qwen2.5-coder:1.5b qwen2.5-coder:3b")
     r.add_argument("--suite", choices=["quick", "full"], default="quick",
                    help="quick: 50 tasks (20 HumanEval+, 30 MBPP+) for screening; full: all 542, as in P1 "

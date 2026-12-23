@@ -184,7 +184,8 @@ class Measured(Case):
         self.assertIsNone(f["joules_per_solved_task"])
         self.assertEqual(f["undefined_because"], "the check gave no verdict on 2 answers")
         self.assertIn("exit code 3", f["warnings"][0])
-        self.assertIn("m:1: the check said: said by the check", self.text)
+        self.assertNotIn("said by the check", self.text)
+        self.assertIn("private verdicts in blocks/", self.text)
         self.assertEqual(len(f["warnings"]), 1)
         row = next(x for x in self.text.splitlines() if x.startswith("m:1 "))
         self.assertIn("1/3, 2 no verdict", row)
@@ -441,12 +442,12 @@ class MockMode(Case):
         self.assertEqual(rc, 1)
         self.assertIn("exit code 9", out)
 
-    def test_the_main_help_names_the_mode_in_one_added_line(self):
+    def test_the_main_help_lists_own_tasks_before_the_coding_benchmark(self):
         p = cli.parser()
         full, p.epilog = p.format_help(), None
-        line = "On your own tasks instead of a benchmark: joulepick own-tasks --help"
-        self.assertEqual(full, p.format_help() + "\n" + line + "\n")
-        self.assertNotIn("own-tasks", p.format_help())
+        self.assertIn("joulepick own-tasks", " ".join(full.split()))
+        self.assertRegex(p.format_help(), r"\n +own-tasks +measure models on your own tasks")
+        self.assertLess(p.format_help().index("own-tasks"), p.format_help().index("run the coding benchmark"))
 
 
 if __name__ == "__main__":

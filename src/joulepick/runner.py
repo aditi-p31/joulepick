@@ -28,7 +28,7 @@ from . import tasks as T
 from .analyze import slug
 from .energy import read_jsonl
 from .mockollama import MOCK_MODELS, MockOllama
-from .ollama import Ollama, OllamaError, metrics_row, normalize, ollama_address
+from .ollama import Ollama, OllamaError, WrongReply, metrics_row, normalize, ollama_address
 
 try:
     import fcntl
@@ -292,6 +292,8 @@ def run_block(client, sampler, scorer, tag, task_list, bdir, info, args, pass_no
             retried = False
             try:
                 resp, wall = client.chat(tag, prompt, args.max_tokens, args.num_ctx, args.seed)
+            except WrongReply as e:
+                raise SystemExit(f"{tag} stopped at {tid}: {e}")
             except OllamaError as e:
                 log(f"  {tid}: {e}; retrying once in {wait:g} s")
                 time.sleep(wait)
@@ -304,6 +306,8 @@ def run_block(client, sampler, scorer, tag, task_list, bdir, info, args, pass_no
             # Stamp the request before encoding or writing the answer. A slow
             # write would otherwise shift this task's inferred energy window.
             row = metrics_row(tid, ds, resp, wall)
+            if info.get("settings", {}).get("api") == "openai":
+                row["requested_model"] = tag   # 'model' holds the server's answer, unlike earlier runs
             sf.write(json.dumps({"task_id": tid, "solution": resp.get("message", {}).get("content", "")}) + "\n")
             if retried:
                 row["retried"] = True

@@ -1,6 +1,6 @@
 # JoulePick
 
-**Which local code model should you download? JoulePick tests them on your own machine and tells you.**
+**Which local model solves your tasks with less energy?** Compare models on your machine using your own prompts or a coding benchmark.
 
 The biggest model that fits is not always the best choice. On a MacBook Air, a 7B model squeezed to 2 bits solved no more tasks than a 3B model at 4 bits, and it used twice the energy:
 
@@ -9,7 +9,12 @@ The biggest model that fits is not always the best choice. On a MacBook Air, a 7
 | Qwen2.5-Coder 3B, q4_K_M | **366** of 542 | **69 J** |
 | Qwen2.5-Coder 7B, q2_K | 363 of 542 | 141 J |
 
-## Try it without a model
+## Start with your workload
+
+Try [a 15-second simulation](https://github.com/aditi-p31/joulepick/blob/main/docs/own-tasks.md#try-it-without-a-model) with `joulepick own-tasks`. It uses three sample tasks and needs no model, power meter or EvalPlus installation. Replace the examples with your own prompts and grading rule when you are ready to measure.
+
+<a id="try-it-without-a-model"></a>
+## Explore the published results
 
 [See the results in your browser](https://huggingface.co/spaces/aditiPatodiya/joulepick), or recompute the paper's pick for every download size:
 
@@ -20,9 +25,12 @@ joulepick p1-check
 
 Look for the lines with `pick`. For 2 GB it is the 3B model at q4_K_M.
 
-## Compare models on your machine
+<a id="compare-models-on-your-machine"></a>
+## Run the coding benchmark
 
 You need [Ollama](https://ollama.com) and a Mac with Apple Silicon (`brew install macmon`), or Linux with an NVIDIA GPU (`pip install "joulepick[nvidia]"`, experimental).
+
+**This benchmark executes generated code.** Run it in an isolated environment with no secrets or private files.
 
 ```sh
 ollama pull qwen2.5-coder:0.5b-instruct-q4_K_M
@@ -42,7 +50,6 @@ This quick run uses 50 coding tasks. Before you decide, run all 542: add `--suit
 
 ## What else it can do
 
-- **Test on your own tasks** instead of a benchmark: [`joulepick own-tasks`](https://github.com/aditi-p31/joulepick/blob/main/docs/own-tasks.md) (new in 0.2.0)
 - **Ask your coding agent to do it:** [install the skill](https://github.com/aditi-p31/joulepick/blob/main/docs/agent-skill.md) for Claude Code, Codex, Cursor and others
 - <a id="compare-two-files-from-a-saved-csv"></a>**See which tasks only one model solves:** [compare two saved results](https://github.com/aditi-p31/joulepick/blob/main/docs/reference.md#compare-two-files-from-a-saved-csv)
 - **Check that a result holds** when you measure again: [repeat runs](https://github.com/aditi-p31/joulepick/blob/main/docs/repeats.md)
@@ -57,7 +64,6 @@ This quick run uses 50 coding tasks. Before you decide, run all 542: add `--suit
 ## Before you start
 
 - Plug in your laptop and close other apps.
-- The scoring runs code that the models write. Use a virtual machine or a container if that worries you.
 - Compare models on the same machine. The energy numbers are estimates, so trust the ratios more than the joules.
 
 **More:** [all options and limits](https://github.com/aditi-p31/joulepick/blob/main/docs/reference.md) · [how it measures](https://github.com/aditi-p31/joulepick/blob/main/docs/reference.md#how-it-measures) · [known issues](https://github.com/aditi-p31/joulepick/blob/main/docs/reference.md#known-issues) · [changes](https://github.com/aditi-p31/joulepick/blob/main/CHANGELOG.md) · [tell us what you measured](https://github.com/aditi-p31/joulepick/issues/new?template=comparison.md)
