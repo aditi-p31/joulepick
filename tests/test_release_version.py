@@ -9,7 +9,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLACES = {
     "src/joulepick/__init__.py": r'^__version__ = "([^"]+)"$',
     "CITATION.cff": r'^version: "([^"]+)"$',
-    "README.md": r"should print `joulepick ([^`]+)`",
+    "docs/reference.md": r"should print `joulepick ([^`]+)`",
 }
 
 
