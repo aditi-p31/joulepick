@@ -1,4 +1,4 @@
-"""`joulepick own-tasks`: energy per solved task on tasks the user brings (docs/own-tasks.md).
+"""`joulepick own-tasks`: energy per solved task on tasks the user brings (docs/own-tasks-reference.md).
 
 The user gives a JSONL file with an id and a prompt per line, and a check that decides pass or fail for one
 answer: a command of their own or a built-in match (ownchecks.py). The measurement (idle window, warm load,
@@ -777,6 +777,25 @@ def summarize(run_dir, tasks, budgets=(), min_solved=None, include_text=False):
     return R.json_safe(out)
 
 
+SAME_NOTE = (
+    (re.compile(r"J/solved rests on only (\d+) solved tasks"), "J/solved rests on only a few solved tasks: {}"),
+    (re.compile(r"all tasks together last about (\d+) meter readings, so the energy is rough; use more or longer tasks"),
+     "the energy is rough, use more or longer tasks. Meter readings of all tasks together: {}"),
+)
+
+
+def folded_notes(files):
+    """The notes of the files for the text report. A note that several files share is one line with one number per file."""
+    out = []
+    for pattern, line in SAME_NOTE:
+        hits = [(t, m.group(1)) for t, f in files.items() for m in map(pattern.fullmatch, f["notes"]) if m]
+        if len(hits) > 1:
+            out.append(line.format(", ".join(f"{t} {n}" for t, n in hits)))
+        else:
+            out += [f"{t}: {n}" for t, f in files.items() for n in f["notes"] if pattern.fullmatch(n)]
+    return out + [f"{t}: {n}" for t, f in files.items() for n in f["notes"] if not any(p.fullmatch(n) for p, _ in SAME_NOTE)]
+
+
 def text_report(r):
     rows, sim = [], " (simulated)" if r["simulated"] else ""
     for tag, f in sorted(r["files"].items(), key=lambda kv: (kv[1]["listed_gb"] or 0, kv[0])):
@@ -829,7 +848,7 @@ def text_report(r):
             ("Excluded files:", [f"  - {t}: {'; '.join(why)}" for t, why in r["excluded"].items()]),
             ("Flags (the figures of a flagged file may be wrong):", flags),
             ("Notes:", [f"  - {n}" for n in r["notes"]]
-             + [f"  - {t}: {n}" for t, f in r["files"].items() for n in f["notes"]])):
+             + [f"  - {n}" for n in folded_notes(r["files"])])):
         if lines:
             out += ["", title] + lines
     return "\n".join(out)

@@ -1,4 +1,4 @@
-"""The two inputs of `joulepick own-tasks` (docs/own-tasks.md): the tasks file, and the check that decides
+"""The two inputs of `joulepick own-tasks` (docs/own-tasks-reference.md): the tasks file, and the check that decides
 whether one answer is right. The check is the user's own command (--check) or a built-in one (--match).
 
 Every verdict carries the id of the check that made it, so a report can refuse a verdict of another check.

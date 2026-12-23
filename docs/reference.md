@@ -157,7 +157,7 @@ Before scoring, run `joulepick repeat-check RUN_DIR` to count distinct answers a
 |---|---|
 | `picks.csv` or `result.json` from `report` | `pick` is first by the historical rule. It can name a file with zero solves and an empty `not_valid_because` list. Parse CSV `pick_solved` as a count. The string `"0"` is nonempty. |
 | Paired CSV example | Exit 0 means a descriptive comparison ran. Check the numeric solve counts and missing costs. A pair can pass these checks with zero solves. |
-| `repeat-report` | Use the [private job](https://github.com/aditi-p31/joulepick/blob/main/docs/repeats.md#run-a-private-review-job) with complete measurements and trusted verdicts. Require success for every requested budget and read `recommendation`. Never substitute a pick or `observed_leader` for a null result. |
+| `repeat-report` | Use the [private job](https://github.com/aditi-p31/joulepick/blob/main/docs/repeats-reference.md#run-a-private-review-job) with complete measurements and trusted verdicts. Require success for every requested budget and read `recommendation`. Never substitute a pick or `observed_leader` for a null result. |
 
 If you have only historical exports, keep the comparison descriptive. A significant lead on pass 1 can reverse on a later pass.
 

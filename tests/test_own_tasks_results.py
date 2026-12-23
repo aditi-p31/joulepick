@@ -24,7 +24,8 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
 from joulepick import analyze as A, cli, ownchecks as C, ownserver as V, owntasks as O, power as P, select as S  # noqa: E402
 import own_tasks_folder as F  # noqa: E402
 
-GUIDE = ROOT / "docs/own-tasks.md"
+GUIDE = ROOT / "docs/own-tasks-reference.md"
+SHORT_GUIDE = ROOT / "docs/own-tasks.md"
 
 
 class Case(unittest.TestCase):
@@ -49,6 +50,15 @@ class Case(unittest.TestCase):
 
 
 class Notes(Case):
+    def test_a_note_of_several_files_is_one_line_in_the_text_and_stays_with_each_file_in_the_json(self):
+        r = self.report({"a:1": {"answers": "yn" * 6}, "b:1": {"answers": "ny" * 6}})
+        self.assertIn("  - J/solved rests on only a few solved tasks: a:1 6, b:1 6\n", self.text + "\n")
+        self.assertEqual(self.text.count("rests on only"), 1)
+        for f in r["files"].values():
+            self.assertIn("J/solved rests on only 6 solved tasks", f["notes"])
+        self.report({"a:1": {"answers": "yn" * 6}, "b:1": {"answers": "y" * 12}})
+        self.assertIn("  - a:1: J/solved rests on only 6 solved tasks", self.text)
+
     def test_tasks_that_separate_nothing(self):
         r = self.report({"a:1": {"answers": "yyn" * 4}, "b:1": {"answers": "ynn" * 4}})
         self.assertIn("of 12 tasks, 4 were solved by no model and 4 by every model. These tasks do not separate the files "
@@ -506,13 +516,14 @@ class OtherServer(Case):
 
 
 class Guide(Case):
-    def blocks(self):
-        """The ```sh blocks of the guide. A block for a real model is marked with a comment as not run here."""
-        return re.findall(r"^```sh\n(.*?)^```$", GUIDE.read_text(encoding="utf-8"), re.S | re.M)
+    def blocks(self, guide=GUIDE):
+        """The ```sh blocks of a guide. A block for a real model is marked with a comment as not run here."""
+        return re.findall(r"^```sh\n(.*?)^```$", guide.read_text(encoding="utf-8"), re.S | re.M)
 
-    def test_every_example_runs_as_printed_in_an_empty_folder(self):
-        blocks = [b for b in self.blocks() if not b.startswith("# Not run")]
-        self.assertGreaterEqual(len(blocks), 6)
+    def run_blocks(self, guide, at_least):
+        """What each block prints when it is run as printed, one after the other in an empty folder."""
+        blocks = [b for b in self.blocks(guide) if not b.startswith("# Not run")]
+        self.assertGreaterEqual(len(blocks), at_least)
         bin_ = self.root / "bin"
         bin_.mkdir()
         (bin_ / "joulepick").write_text(f'#!/bin/sh\nPYTHONPATH="{ROOT / "src"}" exec "{sys.executable}" -B -m joulepick "$@"\n')
@@ -529,6 +540,16 @@ class Guide(Case):
                                    universal_newlines=True, timeout=300)
                 self.assertEqual(p.returncode, 0, b + p.stdout + p.stderr)
                 outputs.append(p.stdout)
+        return outputs
+
+    def test_the_example_of_the_short_guide_gives_its_table(self):
+        got = {x.split()[0]: x.split()[2] for x in self.run_blocks(SHORT_GUIDE, 1)[0].splitlines() if x.startswith("mock-coder")}
+        shown = re.findall(r"^\| (mock-coder\S+) \| (\S+) \|", SHORT_GUIDE.read_text(encoding="utf-8"), re.M)
+        self.assertEqual(len(shown), 3)
+        self.assertEqual(got, dict(shown))
+
+    def test_every_example_runs_as_printed_in_an_empty_folder(self):
+        outputs = self.run_blocks(GUIDE, 6)
         # the printed result of the first example, apart from the simulated energy figures
         shown = re.search(r"^```\n(joulepick: energy per solved task.*?)^```$", GUIDE.read_text(encoding="utf-8"), re.S | re.M)
         got = outputs[0][outputs[0].index("joulepick: energy per solved task"):]
@@ -542,6 +563,8 @@ class Guide(Case):
             if x.startswith("mock-coder"):
                 x = " ".join(x.split()[:3])
             x = "Run:" if x.startswith("Run: started ") else x           # the date and the machine
+            if "Meter readings of all tasks together" in x:               # simulated, and not the same on every run
+                x = re.sub(r" \d+(?=,|$)", " N", x)
             out.append(re.sub(r"about \d+ meter", "about N meter", x.rstrip()))
         return out
 
@@ -586,7 +609,7 @@ class Guide(Case):
         self.assertNotIn("a measured run is pending", text)
         self.assertIn("ran twice with real models and a real meter, on 2026-12-22, on a machine that was not quiet", text)
         self.assertIn("`session.json` holds the full path of the meter program", text)
-        for f in (GUIDE, *(ROOT / "src/joulepick").glob("own*.py"), *(ROOT / "tests").glob("*own_tasks*.py")):
+        for f in (GUIDE, SHORT_GUIDE, *(ROOT / "src/joulepick").glob("own*.py"), *(ROOT / "tests").glob("*own_tasks*.py")):
             self.assertNotRegex(f.read_text(encoding="utf-8"), "[\u2013\u2014]", str(f))
 
     def test_every_option_is_in_the_guide_and_every_option_of_the_guide_exists(self):
