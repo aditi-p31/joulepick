@@ -6,8 +6,8 @@ A benchmark asks somebody else's questions. Give JoulePick a file with yours, an
 
 This is new and not in the PyPI package yet, so get the source:
 
+<!-- not run by the tests -->
 ```sh
-# Not run by the tests: this needs the network.
 git clone --depth 1 https://github.com/aditi-p31/joulepick
 python3 -m pip install --no-deps ./joulepick
 ```
@@ -31,14 +31,14 @@ You get a table like this one. The models and the numbers are made up:
 | mock-coder:medium-q4_K_M | 3/3 | 1.3 |
 | mock-coder:large-q2_K | 3/3 | 2.8 |
 
-Here the medium model wins: it solves every task and uses the least energy for each.
+Here the medium model wins: it solves every task and uses the least energy per solved task.
 
 ## Run it with your models
 
-You need [Ollama](https://ollama.com) with your models, and a power meter: `brew install macmon` on a Mac with Apple Silicon. NVIDIA GPUs on Linux are experimental.
+First put your own tasks in `tasks.jsonl`. The three above are too short to measure well. You also need [Ollama](https://ollama.com) with your models, and a power meter: `brew install macmon` on a Mac with Apple Silicon. NVIDIA GPUs on Linux are experimental.
 
+<!-- not run by the tests -->
 ```sh
-# Not run by the tests: this needs Ollama, two models and a meter.
 joulepick doctor --own-tasks
 joulepick own-tasks --tasks tasks.jsonl --match contains \
   qwen2.5-coder:1.5b-instruct-q4_K_M qwen2.5-coder:0.5b-instruct-q4_K_M
@@ -56,7 +56,7 @@ joulepick own-tasks --tasks tasks.jsonl --match contains \
 
 ## Get a result you can trust
 
-- **Use at least ten tasks.** With fewer, JoulePick cannot say if a difference is real.
+- **Use at least ten tasks.** With fewer, JoulePick cannot say if a difference in energy is real.
 - **Ask for answers that take a few seconds.** One word is often too quick for the power meter.
 - **Plug in your laptop** and close other programs.
 - **Compare models only within one run.** This is not a benchmark score.

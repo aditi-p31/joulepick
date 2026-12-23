@@ -518,7 +518,9 @@ class OtherServer(Case):
 class Guide(Case):
     def blocks(self, guide=GUIDE):
         """The ```sh blocks of a guide. A block for a real model is marked with a comment as not run here."""
-        return re.findall(r"^```sh\n(.*?)^```$", guide.read_text(encoding="utf-8"), re.S | re.M)
+        text = re.sub(r"^<!-- not run by the tests -->\n```sh\n", "```sh\n# Not run\n", guide.read_text(encoding="utf-8"),
+                      flags=re.M)
+        return re.findall(r"^```sh\n(.*?)^```$", text, re.S | re.M)
 
     def run_blocks(self, guide, at_least):
         """What each block prints when it is run as printed, one after the other in an empty folder."""

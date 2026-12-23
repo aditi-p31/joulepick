@@ -9,16 +9,16 @@ The biggest model that fits is not always the best choice. On a MacBook Air, a 7
 | Qwen2.5-Coder 3B, q4_K_M | **366** of 542 | **69 J** |
 | Qwen2.5-Coder 7B, q2_K | 363 of 542 | 141 J |
 
-## Try it in ten seconds
+## Try it without a model
 
-No model needed. This recomputes the published numbers from the data in the package:
+[See the results in your browser](https://huggingface.co/spaces/aditiPatodiya/joulepick), or recompute the paper's pick for every download size:
 
 ```sh
 pip install joulepick
 joulepick p1-check
 ```
 
-You can also [explore the results in your browser](https://huggingface.co/spaces/aditiPatodiya/joulepick).
+Look for the lines with `pick`. For 2 GB it is the 3B model at q4_K_M.
 
 ## Compare models on your machine
 
@@ -30,7 +30,7 @@ ollama pull qwen2.5-coder:1.5b-instruct-q4_K_M
 joulepick run qwen2.5-coder:0.5b-instruct-q4_K_M qwen2.5-coder:1.5b-instruct-q4_K_M
 ```
 
-You get one pick for each download size:
+You get one pick for each download size. This is a shortened example from a real run:
 
 ```
 budget                                pick  solved  J/solve             evidence
@@ -38,11 +38,11 @@ budget                                pick  solved  J/solve             evidence
 1 GB    qwen2.5-coder:1.5b-instruct-q4_K_M      31     58.3     significant lead
 ```
 
-This quick run uses 50 coding tasks. Add `--suite full` for all 542 before you decide.
+This quick run uses 50 coding tasks. Before you decide, run all 542: add `--suite full --out full-run`. A large model can take several hours.
 
 ## What else it can do
 
-- **Test on your own tasks** instead of a benchmark: [`joulepick own-tasks`](https://github.com/aditi-p31/joulepick/blob/main/docs/own-tasks.md) (new, in this repository only)
+- **Test on your own tasks** instead of a benchmark: [`joulepick own-tasks`](https://github.com/aditi-p31/joulepick/blob/main/docs/own-tasks.md) (new, install from source)
 - <a id="compare-two-files-from-a-saved-csv"></a>**See which tasks only one model solves:** [compare two saved results](https://github.com/aditi-p31/joulepick/blob/main/docs/reference.md#compare-two-files-from-a-saved-csv)
 - **Check that a result holds** when you measure again: [repeat runs](https://github.com/aditi-p31/joulepick/blob/main/docs/repeats.md)
 
@@ -58,7 +58,6 @@ This quick run uses 50 coding tasks. Add `--suite full` for all 542 before you d
 - Plug in your laptop and close other apps.
 - The scoring runs code that the models write. Use a virtual machine or a container if that worries you.
 - Compare models on the same machine. The energy numbers are estimates, so trust the ratios more than the joules.
-- Do you still have version 0.1.0? [Upgrade to 0.1.1](https://github.com/aditi-p31/joulepick/blob/main/docs/reference.md#if-you-have-version-010).
 
 **More:** [all options and limits](https://github.com/aditi-p31/joulepick/blob/main/docs/reference.md) · [how it measures](https://github.com/aditi-p31/joulepick/blob/main/docs/reference.md#how-it-measures) · [known issues](https://github.com/aditi-p31/joulepick/blob/main/docs/reference.md#known-issues) · [changes](https://github.com/aditi-p31/joulepick/blob/main/CHANGELOG.md) · [tell us what you measured](https://github.com/aditi-p31/joulepick/issues/new?template=comparison.md)
 

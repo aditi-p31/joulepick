@@ -7,7 +7,7 @@ Run the same model twice and it can solve different tasks. JoulePick can measure
 From a copy of the repository, with Python 3.9 or newer. You need no model:
 
 ```sh
-python3 examples/repeat_demo.py --out repeat-demo
+python3 examples/repeat_demo.py | tail -11
 ```
 
 The example compares two made-up models over two passes:
@@ -21,6 +21,8 @@ After one pass you would choose A. After the second you would choose B. So Joule
 
 ## Do it with your models
 
+Step 3 needs a Linux virtual machine. To choose a model for yourself, one run with `--suite full` is usually enough.
+
 1. Measure two passes and save the answers:
 
    ```sh
@@ -29,18 +31,18 @@ After one pass you would choose A. After the second you would choose B. So Joule
    ```
 
 2. Check the measurements: `joulepick repeat-check ../repeat-run`
-3. Score the answers in a separate Linux machine, because this step runs code that the models wrote. [Here is how](repeats-reference.md#optional-scoring-worker-for-linux).
+3. Score the answers in the Linux machine, because this step runs code that the models wrote. [Here is how](repeats-reference.md#optional-scoring-worker-for-linux).
 4. Get the report with the score file from step 3:
 
    ```sh
-   joulepick repeat-report ../repeat-run --verdicts verdicts.json --budgets 1,2,4
+   joulepick repeat-report ../repeat-run --verdicts verdicts.json --budgets 2,4
    ```
 
 ## When you get a recommendation
 
-- The same model leads in every pass.
-- Every model solved at least ten tasks in each pass.
-- Nothing disturbed the measurement.
+- At least two models fit the size limit, and the same one leads in every pass.
+- Every model that fits solved at least ten tasks in each pass.
+- JoulePick found no problem with the measurement.
 
 It holds for this computer and these tasks.
 
