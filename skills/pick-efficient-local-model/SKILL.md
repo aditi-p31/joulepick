@@ -39,10 +39,11 @@ python3 -m pip install -U --no-deps joulepick
 
 ## 3. Write the tasks
 
-One JSON object per line in `tasks.jsonl`. Take real prompts of the user, at least ten:
+One JSON object per line in `tasks.jsonl`. Take real prompts of the user, at least ten. If there are fewer, prepare the file with those and ask for more. Do not invent the right answers.
 
 ```json
-{"id": "refund", "prompt": "Classify this mail as billing, bug or other: I was charged twice.", "reference": "billing"}
+{"id": "lisbon", "prompt": "In which country is Lisbon? Explain in two sentences.", "reference": "Portugal"}
+{"id": "mail-1", "prompt": "Is this mail about billing, a bug or other? Answer with one word. Mail: I was charged twice.", "reference": "billing", "pattern": "(?i)^\\W*billing\\W*$"}
 ```
 
 Say what a right answer is:
@@ -52,8 +53,12 @@ Say what a right answer is:
 | `--match contains` | the answer contains the `reference` |
 | `--match exact` | the answer is the `reference` |
 | `--match json` | the answer is the same JSON as the `reference` |
-| `--match regex` | the `pattern` of the task is found in the answer |
+| `--match regex` | the `pattern` of the task, a Python regular expression, is found in the answer |
 | `--check COMMAND` | the user's own script, started with the file of the answer, exits with 0 |
+
+Capital letters count, except in a pattern that starts with `(?i)`. To sort into labels use `regex` with a pattern for the whole answer, as in the second line above. With `contains`, an answer that lists all labels would always be right.
+
+An answer of one word can be too quick for the meter. Ask for a few sentences where it fits the task. If it must stay short, trust `solved` more than the energy.
 
 Show the tasks to the user before you measure. The result is only as good as they are.
 
@@ -77,9 +82,11 @@ On a Mac it needs the free meter `macmon` (`brew install macmon`). Ask before yo
 joulepick own-tasks --tasks tasks.jsonl --match contains MODEL_A MODEL_B
 ```
 
-- `ollama list` shows the names of the models. JoulePick downloads no model by itself.
+- `ollama list` shows the names of the models. If the command is not found or Ollama is not running, ask the user to install or start it. JoulePick downloads no model by itself.
+- Two to four models are a good start: the one in use, a smaller one, and the same model at another size, such as q4_K_M against q8_0.
 - Plan about one minute of waiting per model, plus the time of the answers. Tell the user before a long run.
-- Ask the user to plug in the laptop, close other programs and not use the computer. Do not run anything else in this time.
+- A Mac must be plugged in, or the run stops. Ask the user to close other programs and not to use the computer. Do not run anything else in this time.
+- For a run at night the lid stays open. JoulePick keeps a Mac awake while it runs, but not with a closed lid.
 - Another local server: add `--api openai --base-url http://127.0.0.1:8080/v1`.
 - For a size limit in GB: add `--budget-gb 4`.
 - If a run stops, repeat the same command. It goes on where it was. For a new run give a new folder with `--out`.

@@ -58,10 +58,14 @@ class AgentSkill(unittest.TestCase):
         for option in re.findall(r"`(--[a-z-]+)", self.text):
             self.assertRegex(known, re.escape(option) + r"(?![\w-])")
 
-    def test_the_example_task_is_accepted(self):
-        for block in re.findall(r"^```json\n(.*?)^```", self.text, re.M | re.S):
-            for line in block.splitlines():
-                self.assertEqual(set(json.loads(line)), {"id", "prompt", "reference"})
+    def test_the_example_tasks_say_what_is_right(self):
+        tasks = [json.loads(line) for block in re.findall(r"^```json\n(.*?)^```", self.text, re.M | re.S)
+                 for line in block.splitlines()]
+        self.assertEqual(len({task["id"] for task in tasks}), 2)
+        for task in tasks:
+            self.assertRegex(task["reference"], task.get("pattern", "."))
+        self.assertNotRegex("billing, bug or other", tasks[1]["pattern"])
+        self.assertRegex("Billing.", tasks[1]["pattern"])
 
     def test_the_format(self):
         """https://agentskills.io/specification, and names that no agent refuses"""
