@@ -235,6 +235,30 @@ class Budget(Case):
         _, d = self.rows("--budget-gb", "1", "--min-solved", "8")
         self.assertEqual((d[1]["file"], d[1]["withheld_because"]), (None, "no file that fits solved at least 8 tasks"))
 
+    def test_a_decision_that_depends_on_a_loud_idle_window_is_withheld(self):
+        """Another program uses 2 W while a:1 is measured, and is gone before b:1. a:1 needs less energy."""
+        loud = {"answers": "y" * 12, "gb": 1.0, "idle": [5.0] * 100}
+        quiet = {"answers": "y" * 12, "gb": 1.0, "busy_w": 6.5}
+        r = self.report({"a:1": dict(loud, busy_w=8.0), "b:1": dict(quiet)}, "--budget-gb", "2")
+        self.assertLess(r["files"]["b:1"]["ratio_ci95"][1], 1)                  # the table alone says the opposite
+        d = r["budgets"][0]
+        self.assertIsNone(d["file"])
+        self.assertIn("the cheapest file depends on it: b:1 with one idle baseline for the whole run, a:1 with the idle window "
+                      "before each file", d["withheld_because"])
+        self.assertIn("  2 GB: no decision, the idle power changed during the run", self.text)
+        self.assertTrue(any(n.startswith("the idle power changed during the run, so it cannot show whether b:1 or a:1 uses less "
+                                         "energy: the ratio is 0.79 with") for n in r["notes"]), r["notes"])
+
+        r = self.report({"a:1": dict(loud, busy_w=30.0), "b:1": dict(quiet)}, "--budget-gb", "2")
+        self.assertEqual(r["budgets"][0]["file"], "b:1")                        # the same file with both baselines
+        self.assertIn("another program may have been active in the idle window before a:1, so the energy figures of this run "
+                      "are less certain. See the notes", r["budgets"][0]["cautions"])
+        self.assertNotIn("cannot show whether", " ".join(r["notes"]))
+
+        r = self.report({"a:1": dict(quiet, busy_w=8.0), "b:1": dict(quiet)}, "--budget-gb", "2")
+        self.assertEqual(r["budgets"][0]["file"], "b:1")
+        self.assertNotIn("less certain", " ".join(r["budgets"][0]["cautions"]))
+
     def test_a_flagged_or_excluded_file_that_fits_withholds_the_decision(self):
         real = A.analyze
 
@@ -350,7 +374,7 @@ class Files(Case):
 class OtherServer(Case):
     """--api openai against a stand-in. No llama.cpp, LM Studio or vLLM was run."""
 
-    def serve(self, busy, answer="yes", why="stop", special=None, fingerprints=()):
+    def serve(self, busy, answer="yes", why="stop", special=None, fingerprints=(), listed=("org/a", "b")):
         """special: {prompt: (message, finish reason)} for replies that differ from the usual one.
         fingerprints: the system_fingerprint of each reply in turn, the last one repeated. Without it replies have none."""
         self.bodies, outer = [], self
@@ -370,7 +394,7 @@ class OtherServer(Case):
                     pass
 
             def do_GET(self):
-                self.reply({"data": [{"id": "org/a"}, {"id": "b"}]} if self.path == "/v1/models" else {})
+                self.reply({"data": [{"id": x} for x in listed]} if self.path == "/v1/models" else {})
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -409,6 +433,21 @@ class OtherServer(Case):
                 return O.run(a)
             finally:
                 self.text = buf.getvalue()
+
+    def test_a_name_that_is_a_path(self):
+        """A server that was started with a path can list that path as the name of its model."""
+        names = ("./m", "../models/x.gguf", ".hidden/y")
+        r = self.go(*(n + "=1" for n in names), listed=names)
+        self.assertEqual({t: f["solved"] for t, f in r["files"].items()}, dict.fromkeys(names, 2))
+        self.assertEqual(r["excluded"], {})
+        self.assertFalse([p.name for p in (self.root / "run/blocks").iterdir() if p.name.startswith(".")])
+
+    def test_names_that_would_share_a_folder(self):
+        with self.assertRaisesRegex(SystemExit, "would share one folder"):
+            self.go("Qwen=1", "qwen=2", listed=("Qwen", "qwen"))
+        self.go("org/a=1", listed=("org/a", "org_a"))
+        with self.assertRaisesRegex(SystemExit, "already holds org/a, and org_a would use the same folder"):
+            self.go("org_a=1", listed=("org/a", "org_a"))
 
     def test_a_run_with_and_without_a_size(self):
         r = self.go("org/a=1.5", "b")

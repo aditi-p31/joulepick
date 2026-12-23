@@ -38,7 +38,9 @@ BOOT_N, BOOT_SEED = 1000, 20261206
 
 
 def slug(tag):
-    return tag.replace(":", "_").replace("/", "_")
+    """The folder and file name of a model. A leading dot would hide the folder from the search for finished models."""
+    s = tag.replace(":", "_").replace("/", "_")
+    return "_" + s if s.startswith(".") else s
 
 
 def read_json(path, default=None):

@@ -404,10 +404,14 @@ def measure(args, tasks, sha, check, n_ref, old):
                                "limit, and the finished files of the folder are kept")
         if len(set(models)) != len(models):
             raise SystemExit("a model is named twice")
-        slugs = {A.slug(m) for m in models}
-        if len(slugs) != len(models) or slugs & {".", ".."}:
-            raise SystemExit("two of these model names would share one folder, or a name cannot be a folder name; "
-                             "measure them in separate --out folders or under other names")
+        if len({A.slug(m).casefold() for m in models}) != len(models):     # most disks of a Mac ignore the case
+            raise SystemExit("two of these model names would share one folder; measure them in separate --out folders or "
+                             "under other names")
+        for m in models:
+            held = read_block(runner.block_dir(args.out, m, 1)).get("tag")
+            if held not in (None, m):
+                raise SystemExit(f"{args.out} already holds {held}, and {m} would use the same folder in it; measure "
+                                 f"{m} in a new --out folder")
         settings = {"suite": DATASET, "datasets": [DATASET], "limit": 0, "n_tasks": len(tasks), "api": args.api,
                     "base_url": client.host if sizes is not None else None,
                     "max_tokens": args.max_tokens, "num_ctx": args.num_ctx, "seed": args.seed,
@@ -577,6 +581,9 @@ def mostly_unread(f):
     return 2 * f.get("tasks_without_reading", 0) > f.get("tasks", 0)
 
 
+NOT_QUIET = "the idle window before this file was not quiet"
+
+
 def quiet_notes(res, tag):
     """An idle window was not quiet when its readings spread by more than half of their median (analyze.py's
     noisy idle rule, power samples only) or when its power is more than 10% of the pooled baseline above the
@@ -590,7 +597,7 @@ def quiet_notes(res, tag):
     low = min(f["block_idle_w"] for f in res["files"].values())
     if base > 0 and (mine - low) / base > A.IDLE_SPREAD_NOTE:
         out.append(f"{mine:.2f} W, and {low:.2f} W before the quietest file")
-    return [f"the idle window before this file was not quiet ({'; '.join(out)}). Close other programs and run again "
+    return [f"{NOT_QUIET} ({'; '.join(out)}). Close other programs and run again "
             "in a new --out folder"] if out else []
 
 
@@ -603,6 +610,32 @@ def not_apart(res, a, b):
     if ci is None:
         return f"{b} against {a} (no interval, too few tasks or solved tasks)"
     return f"{b} against {a} (95% interval of the ratio {ci[0]:.2f} to {ci[1]:.2f})" if ci[0] <= 1 <= ci[1] else None
+
+
+def own_idle(run_dir, res, budgets):
+    """The same analysis with each file's own idle window as its baseline, or None when that gives nothing to compare.
+    `joulepick run` makes this check for its picks too."""
+    if len(res["summary"]) < 2:
+        return None
+    try:
+        return A.analyze(run_dir, budgets=budgets, idle_mode="pooled" if res["idle_mode"] == "block" else "block",
+                         sensitivity=False)
+    except SystemExit:
+        return None
+
+
+def idle_note(res, alt, files, tag):
+    """A file that this run calls cheaper or more expensive than the reference, although that turns around with the
+    other idle baseline."""
+    ci, ref = files[tag]["ratio_ci95"], res["reference"]
+    if not alt or not ci or tag == ref or ci[0] <= 1 <= ci[1]:
+        return []
+    here, there = files[tag]["ratio_to_reference"], alt["ratios"].get(tag)
+    if there is None or not math.isfinite(there) or (here - 1) * (there - 1) > 0:
+        return []
+    return [f"the idle power changed during the run, so it cannot show whether {tag} or {ref} uses less energy: the ratio is "
+            f"{here:.2f} with one idle baseline for the whole run and {there:.2f} with the idle window before each file. Close "
+            "other programs and run again in a new --out folder"]
 
 
 def shared_notes(res, files):
@@ -626,11 +659,12 @@ def shared_notes(res, files):
     return out
 
 
-def decisions(res, files, min_solved):
+def decisions(res, files, min_solved, alt=None):
     """One row per --budget-gb: the file with the lowest J/solved among those that fit and solved enough tasks.
 
     select.picks decides what fits, select.frontier (cheapest first) decides what is cheapest, and the pick, the
-    label and the reasons to withhold are the released ones from analyze.py for the same budget."""
+    label and the reasons to withhold are the released ones from analyze.py for the same budget. alt is the analysis
+    with the other idle baseline: a decision that turns around with it is withheld."""
     summary, out = res["summary"], []
     sizes = {t: res["files"][t]["listed_gb"] for t in summary}
     for row in res["picks"]:
@@ -655,7 +689,16 @@ def decisions(res, files, min_solved):
             d["withheld_because"] = "more than half of the tasks had no meter reading of their own (" + ", ".join(
                 f"{t}: {x}" for t, x in unread.items() if mostly_unread(files[t])) + ")"
             continue
-        best = d["file"] = S.frontier(enough)[0]
+        best = S.frontier(enough)[0]
+        also = {t: alt["summary"][t] for t in enough if alt and t in alt["summary"]}
+        other = S.frontier(also)[0] if set(also) == set(enough) and S.frontier(also) else best
+        if other != best and not not_apart(res, best, other):
+            d["withheld_because"] = (
+                f"the idle power changed during the run and the cheapest file depends on it: {best} with one idle baseline "
+                f"for the whole run, {other} with the idle window before each file. Close other programs and run again in "
+                "a new --out folder")
+            continue
+        d["file"] = best
         mine, top = summary[best], row["pick"]
         if len(fits) == 1:
             d["cautions"].append("only file that fits")
@@ -674,12 +717,17 @@ def decisions(res, files, min_solved):
         close = [t for t in enough if t != best and not_apart(res, best, t)]
         if close:
             d["cautions"].append("this run cannot tell it apart on J/solved from " + ", ".join(close))
+        loud = [t for t in fits if any(n.startswith(NOT_QUIET) for n in files[t].get("notes", ()))]
+        if loud and len(fits) > 1:
+            d["cautions"].append("another program may have been active in the idle window before " + ", ".join(loud)
+                                 + ", so the energy figures of this run are less certain. See the notes")
     return out
 
 
 def summarize(run_dir, tasks, budgets=(), min_solved=None, include_text=False):
     """The own-tasks result as one JSON-safe dict, and the full analysis it comes from."""
     res = A.analyze(run_dir, budgets=budgets, sensitivity=False)
+    alt = own_idle(run_dir, res, budgets)
     sess, own = res["session"], res["session"]["own_tasks"]
     step = (sess["sampler"].get("interval_ms") or 1000) / 1000.0
     simulated = sess["sampler"]["source"] == "mock" or own["simulated"] is not False
@@ -757,6 +805,7 @@ def summarize(run_dir, tasks, budgets=(), min_solved=None, include_text=False):
         if f["joules_per_solved_task"] is not None and files[ref]["joules_per_solved_task"]:
             f["ratio_to_reference"], f["ratio_ci95"] = res["ratios"][tag], res["ratio_ci95"][tag]
     notes = res["notes"] + shared_notes(res, files) + sess["warnings"]
+    notes += [x for tag in files for x in idle_note(res, alt, files, tag)]
     n_min = min_solved or own["n_tasks"] // 2 + 1
     no_size = [t for t in files if files[t]["listed_gb"] is None]
     if budgets and no_size:
@@ -773,7 +822,7 @@ def summarize(run_dir, tasks, budgets=(), min_solved=None, include_text=False):
            "server_reported_fingerprints": own.get("server_reported_fingerprints"),
            "energy_rule": res["rule"], "idle_rule": res["idle_mode"], "idle_w": res["idle_pooled_w"], "reference": ref,
            "files": files, "excluded": res["excluded"], "notes": notes, "min_solved": n_min if budgets else None,
-           "budgets": decisions(res, files, n_min)}
+           "budgets": decisions(res, files, n_min, alt)}
     return R.json_safe(out)
 
 
