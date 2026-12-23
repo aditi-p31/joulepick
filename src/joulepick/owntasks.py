@@ -408,7 +408,10 @@ def measure(args, tasks, sha, check, n_ref, old):
             raise SystemExit("two of these model names would share one folder; measure them in separate --out folders or "
                              "under other names")
         for m in models:
-            held = read_block(runner.block_dir(args.out, m, 1)).get("tag")
+            bdir = runner.block_dir(args.out, m, 1)
+            held = read_block(bdir).get("tag")
+            if not held and os.path.isdir(bdir) and os.path.basename(bdir) not in os.listdir(os.path.dirname(bdir)):
+                held = "a model with the same name in other letter case"
             if held not in (None, m):
                 raise SystemExit(f"{args.out} already holds {held}, and {m} would use the same folder in it; measure "
                                  f"{m} in a new --out folder")
@@ -630,11 +633,12 @@ def idle_note(res, alt, files, tag):
     ci, ref = files[tag]["ratio_ci95"], res["reference"]
     if not alt or not ci or tag == ref or ci[0] <= 1 <= ci[1]:
         return []
-    here, there = files[tag]["ratio_to_reference"], alt["ratios"].get(tag)
-    if there is None or not math.isfinite(there) or (here - 1) * (there - 1) > 0:
+    here, there = files[tag]["ratio_to_reference"], [alt["summary"].get(t, {}).get("jps", math.nan) for t in (tag, ref)]
+    if not all(map(math.isfinite, there)) or (there[0] < there[1]) == (here < 1):
         return []
+    words = f"{there[0] / there[1]:.2f}" if min(there) > 0 else "not defined"        # a counter can end below idle
     return [f"the idle power changed during the run, so it cannot show whether {tag} or {ref} uses less energy: the ratio is "
-            f"{here:.2f} with one idle baseline for the whole run and {there:.2f} with the idle window before each file. Close "
+            f"{here:.2f} with one idle baseline for the whole run and {words} with the idle window before each file. Close "
             "other programs and run again in a new --out folder"]
 
 
@@ -691,12 +695,13 @@ def decisions(res, files, min_solved, alt=None):
             continue
         best = S.frontier(enough)[0]
         also = {t: alt["summary"][t] for t in enough if alt and t in alt["summary"]}
-        other = S.frontier(also)[0] if set(also) == set(enough) and S.frontier(also) else best
-        if other != best and not not_apart(res, best, other):
+        turned = [t for t in also if best in also and also[t]["jps"] < also[best]["jps"] and not not_apart(res, best, t)]
+        if turned:
+            other = min(turned, key=lambda t: also[t]["jps"])
             d["withheld_because"] = (
-                f"the idle power changed during the run and the cheapest file depends on it: {best} with one idle baseline "
-                f"for the whole run, {other} with the idle window before each file. Close other programs and run again in "
-                "a new --out folder")
+                f"the idle power changed during the run and the cheapest file depends on it: {best} uses less energy than "
+                f"{other} with one idle baseline for the whole run, and more with the idle window before each file. Close "
+                "other programs and run again in a new --out folder")
             continue
         d["file"] = best
         mine, top = summary[best], row["pick"]

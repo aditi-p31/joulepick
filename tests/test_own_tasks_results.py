@@ -243,8 +243,8 @@ class Budget(Case):
         self.assertLess(r["files"]["b:1"]["ratio_ci95"][1], 1)                  # the table alone says the opposite
         d = r["budgets"][0]
         self.assertIsNone(d["file"])
-        self.assertIn("the cheapest file depends on it: b:1 with one idle baseline for the whole run, a:1 with the idle window "
-                      "before each file", d["withheld_because"])
+        self.assertIn("the cheapest file depends on it: b:1 uses less energy than a:1 with one idle baseline for the whole run, "
+                      "and more with the idle window before each file", d["withheld_because"])
         self.assertIn("  2 GB: no decision, the idle power changed during the run", self.text)
         self.assertTrue(any(n.startswith("the idle power changed during the run, so it cannot show whether b:1 or a:1 uses less "
                                          "energy: the ratio is 0.79 with") for n in r["notes"]), r["notes"])
@@ -258,6 +258,16 @@ class Budget(Case):
         r = self.report({"a:1": dict(quiet, busy_w=8.0), "b:1": dict(quiet)}, "--budget-gb", "2")
         self.assertEqual(r["budgets"][0]["file"], "b:1")
         self.assertNotIn("less certain", " ".join(r["budgets"][0]["cautions"]))
+
+    def test_a_third_file_that_turns_around_withholds_the_decision_too(self):
+        """d:1 and b:1 are measured while another program uses 2 W, a:1 is not. a:1 and d:1 cannot be told apart."""
+        wave, loud = [1, 1.1, .9, 1.05, .95] * 4, {"gb": 1.0, "idle": [5.0] * 100}
+        r = self.report({"d:1": dict(loud, answers="y" * 18 + "nn", busy_w=[4.0 * w + 2 for w in wave]),
+                         "b:1": dict(loud, answers="y" * 20, busy_w=[5.4 * w + 2 for w in wave[::-1]]),
+                         "a:1": {"answers": "nn" + "y" * 18, "gb": 1.0, "busy_w": [5.8 * w for w in wave]}},
+                        "--budget-gb", "2", n=20)
+        self.assertIsNone(r["budgets"][0]["file"])
+        self.assertIn("a:1 uses less energy than b:1 with one idle baseline", r["budgets"][0]["withheld_because"])
 
     def test_a_flagged_or_excluded_file_that_fits_withholds_the_decision(self):
         real = A.analyze
@@ -446,6 +456,13 @@ class OtherServer(Case):
         with self.assertRaisesRegex(SystemExit, "would share one folder"):
             self.go("Qwen=1", "qwen=2", listed=("Qwen", "qwen"))
         self.go("org/a=1", listed=("org/a", "org_a"))
+        if (self.root / "run/BLOCKS").exists():                                 # a disk that ignores the case
+            (self.root / "run/blocks/org_a").rename(self.root / "run/blocks/ORG_a")
+            (self.root / "run/blocks/ORG_a/block.json").rename(self.root / "saved.json")
+            with self.assertRaisesRegex(SystemExit, "a model with the same name in other letter case"):
+                self.go("org/a=1", listed=("org/a", "org_a"))
+            (self.root / "saved.json").rename(self.root / "run/blocks/ORG_a/block.json")
+            (self.root / "run/blocks/ORG_a").rename(self.root / "run/blocks/org_a")
         with self.assertRaisesRegex(SystemExit, "already holds org/a, and org_a would use the same folder"):
             self.go("org_a=1", listed=("org/a", "org_a"))
 
