@@ -1,0 +1,18 @@
+{
+  "name": "aditi-p31-joulepick",
+  "owner": {
+    "name": "Aditi Patodiya"
+  },
+  "description": "Find the local LLM that solves the most tasks for the least energy",
+  "plugins": [
+    {
+      "name": "joulepick",
+      "source": "./skills",
+      "description": "Your coding agent compares local models on your own tasks and measures the energy per solved task",
+      "homepage": "https://github.com/aditi-p31/joulepick",
+      "license": "MIT",
+      "keywords": ["llm", "ollama", "llama.cpp", "energy", "model-selection", "apple-silicon"],
+      "skills": ["./"]
+    }
+  ]
+}

@@ -43,6 +43,7 @@ This quick run uses 50 coding tasks. Before you decide, run all 542: add `--suit
 ## What else it can do
 
 - **Test on your own tasks** instead of a benchmark: [`joulepick own-tasks`](https://github.com/aditi-p31/joulepick/blob/main/docs/own-tasks.md) (new in 0.2.0)
+- **Ask your coding agent to do it:** [install the skill](https://github.com/aditi-p31/joulepick/blob/main/docs/agent-skill.md) for Claude Code, Codex, Cursor and others
 - <a id="compare-two-files-from-a-saved-csv"></a>**See which tasks only one model solves:** [compare two saved results](https://github.com/aditi-p31/joulepick/blob/main/docs/reference.md#compare-two-files-from-a-saved-csv)
 - **Check that a result holds** when you measure again: [repeat runs](https://github.com/aditi-p31/joulepick/blob/main/docs/repeats.md)
 
