@@ -702,11 +702,25 @@ class Guide(Case):
         got = outputs[0][outputs[0].index("joulepick: energy per solved task"):]
         self.assertEqual(self.lines(got), self.lines(shown.group(1)))
 
+    def test_simulated_report_allows_only_the_documented_timing_note(self):
+        report = "mock-coder:small-q4_K_M  0.986  1/3  2.3"
+        note = ("  - mock-coder:small-q4_K_M: 1 meter readings fell between two tasks and are not counted, "
+                "so the energy of the file is counted too low")
+        self.assertEqual(self.lines(report + "\n" + note), self.lines(report))
+        for other in (note.replace("small-q4_K_M", "unknown"), note + " extra", "  - no meter readings"):
+            self.assertNotEqual(self.lines(report + "\n" + other), self.lines(report))
+        self.assertNotEqual(self.lines(report.replace("1/3", "0/3") + "\n" + note), self.lines(report))
+
     @staticmethod
     def lines(text):
         """Every line of a report. In a table row keep the name, the size and the solved count."""
         out = []
         for x in text.strip().splitlines():
+            # The simulated meter samples on a separate thread. A reading can land
+            # between tasks. The reporting tests above check this warning directly.
+            if re.fullmatch(r"  - mock-coder:(?:small-q4_K_M|medium-q4_K_M|large-q2_K): [1-9]\d* meter readings "
+                            r"fell between two tasks and are not counted, so the energy of the file is counted too low", x):
+                continue
             if x.startswith("mock-coder"):
                 x = " ".join(x.split()[:3])
             x = "Run:" if x.startswith("Run: started ") else x           # the date and the machine

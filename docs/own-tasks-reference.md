@@ -52,6 +52,8 @@ Notes:
   - the energy is rough, use more or longer tasks. Meter readings of all tasks together: mock-coder:small-q4_K_M 19, mock-coder:medium-q4_K_M 25, mock-coder:large-q2_K 47
 ```
 
+The simulated meter runs on its own clock. If it samples between two tasks, the report includes an extra warning that the reading was excluded. The energy total can then be too low. The number of tasks solved stays the same.
+
 ## Measure real models
 
 You also need:
