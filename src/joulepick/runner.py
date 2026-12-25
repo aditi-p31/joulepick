@@ -131,15 +131,20 @@ def live_probe(sampler, seconds=2.5):
             time.sleep(seconds)
         finally:
             sampler.stop()
+        errors = []
         if sampler.kind == "power":
-            rows, _ = A.load_power_log(path)
+            rows, _ = A.load_power_log(path, errors=errors)
             if len(rows) < 3:
                 raise SystemExit(f"energy source: {len(rows)} readable samples in {seconds:g} s (need at least 3). "
                                  "The meter's output format may have changed; run `joulepick doctor`.")
+            if errors:
+                raise SystemExit("energy source: invalid power reading. Check the meter fields before measuring.")
             if max(w for _, w in rows) <= 0:
                 raise SystemExit("energy source: every sample reads zero watts; the meter's fields may have changed.")
             return f"{len(rows)} samples, {min(w for _, w in rows):.2f} to {max(w for _, w in rows):.2f} W"
-        c, _ = A.load_counter(path)
+        c, _ = A.load_counter(path, errors=errors)
+        if errors or not c.monotonic():
+            raise SystemExit("energy source: invalid or decreasing counter. Check the meter before measuring.")
         if len(c.raw_t) < 3:
             raise SystemExit(f"energy source: {len(c.raw_t)} readable counter samples in {seconds:g} s (need 3).")
         j = c.at(c.t[-1]) - c.at(c.t[0]) if c.t else 0.0

@@ -25,6 +25,8 @@ joulepick p1-check
 
 Look for the lines with `pick`. For 2 GB it is the 3B model at q4_K_M.
 
+Use `joulepick p1-check --json` to export [summaries of 24 model files and five budget comparisons](https://github.com/aditi-p31/joulepick/blob/main/examples/published/README.md) offline. The sizes are download sizes. Memory needs depend on your setup.
+
 <a id="compare-models-on-your-machine"></a>
 ## Run the coding benchmark
 
@@ -50,6 +52,7 @@ This quick run uses 50 coding tasks. Before you decide, run all 542: add `--suit
 
 ## What else it can do
 
+- [Audit a saved meter log](https://github.com/aditi-p31/joulepick/blob/main/docs/windows.md) for short phases, missing readings and overlapping requests.
 - **Ask your coding agent to do it:** [install the skill](https://github.com/aditi-p31/joulepick/blob/main/docs/agent-skill.md) for Claude Code, Codex, Cursor and others
 - <a id="compare-two-files-from-a-saved-csv"></a>**See which tasks only one model solves:** [compare two saved results](https://github.com/aditi-p31/joulepick/blob/main/docs/reference.md#compare-two-files-from-a-saved-csv)
 - **Check that a result holds** when you measure again: [repeat runs](https://github.com/aditi-p31/joulepick/blob/main/docs/repeats.md)

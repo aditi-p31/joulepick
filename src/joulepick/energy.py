@@ -14,6 +14,7 @@ or E_window - idle_W * window_s for a counter.
 """
 import bisect
 import json
+import math
 import re
 import statistics
 from datetime import datetime
@@ -21,16 +22,32 @@ from datetime import datetime
 RAILS = ("cpu_power", "gpu_power", "ram_power")      # P1's scope: CPU, GPU and memory rails
 
 
-def read_jsonl(path):
+def _meter_fields(pairs):
+    row = dict(pairs)
+    if len(row) != len(pairs):
+        raise ValueError("duplicate meter field")
+    return row
+
+
+def read_jsonl(path, errors=None):
     out = []
+    # Only validated meter reads opt in. Preserve historical non-meter readers.
+    fields = _meter_fields if errors is not None else None
     with open(path) as f:
         for line in f:
+            complete = line.endswith("\n")
             line = line.strip()
             if line:
                 try:
-                    out.append(json.loads(line))
-                except json.JSONDecodeError:      # torn last line from an interrupted writer
-                    pass
+                    out.append(json.loads(line, object_pairs_hook=fields))
+                except json.JSONDecodeError:
+                    if errors is not None and complete:  # a torn final line can be from an interrupted writer
+                        errors.append("invalid meter row")
+                except ValueError:
+                    if errors is None:
+                        raise
+                    # A duplicate field is ambiguous even without a trailing newline.
+                    errors.append("invalid meter row")
     return out
 
 
@@ -40,36 +57,68 @@ SCOPE_KEYS = {"rails": RAILS, "gpu_mem": ("gpu_power", "ram_power", "gpu_ram_pow
               "system": ("sys_power",)}
 
 
+def reading(value):
+    """Accept a genuine numeric zero without turning absent or invalid telemetry into zero."""
+    if type(value) not in (float, int) or value < 0 or not math.isfinite(value):
+        raise ValueError("invalid meter reading")
+    return value
+
+
 def macmon_power(sample, scope="rails"):
     """Power of one macmon sample in watts for a scope. A sample without the scope's fields raises KeyError,
     so a macmon that renamed them leaves an unreadable log instead of one that reads zero watts."""
     if scope not in SCOPE_KEYS:
         raise ValueError(f"unknown scope {scope!r}")
-    return sum(float(sample[k] or 0.0) for k in SCOPE_KEYS[scope])
+    return reading(sum(float(reading(sample[k])) for k in SCOPE_KEYS[scope]))
 
 
 _FRACTION = re.compile(r"(\.\d{6})\d+")
 
 
-def macmon_ts(sample):
+def macmon_ts(sample, *, require_offset=False):
     """Epoch seconds from macmon's ISO timestamp. Python 3.9 and 3.10 reject a 'Z' suffix and more than six
     fraction digits, so both are normalised first."""
     ts = sample["timestamp"]
+    if not isinstance(ts, str):
+        raise ValueError("invalid meter timestamp")
     if ts.endswith("Z"):
         ts = ts[:-1] + "+00:00"
-    return datetime.fromisoformat(_FRACTION.sub(r"\1", ts)).timestamp()
+    stamp = datetime.fromisoformat(_FRACTION.sub(r"\1", ts))
+    if require_offset and stamp.tzinfo is None:
+        raise ValueError("a time zone is required")
+    return stamp.timestamp()
 
 
-def load_macmon(paths, scope="rails"):
+def checked_log(path, errors):
+    """Flag unreadable logs as a whole. Never return a partial record of the meter."""
+    try:
+        return read_jsonl(path, errors)
+    except (OSError, UnicodeError, RecursionError):
+        if errors is None:
+            raise
+        errors.append("unreadable measurement log")
+        return []
+
+
+def load_macmon(paths, scope="rails", *, errors=None):
     """[(epoch_s, watts)] sorted by time, from macmon `pipe` JSON lines."""
     rows = []
     for p in paths:
-        for s in read_jsonl(p):
+        previous = None
+        for s in checked_log(p, errors):
             try:
-                rows.append((macmon_ts(s), macmon_power(s, scope)))
-            except (KeyError, ValueError, TypeError):
-                continue
+                t = macmon_ts(s)
+                if errors is not None and previous is not None and t < previous:
+                    errors.append("macmon timestamps out of order")
+                rows.append((t, macmon_power(s, scope)))
+                previous = t
+            except (KeyError, ValueError, TypeError, OverflowError, OSError):
+                if errors is not None:
+                    errors.append("invalid macmon reading")
+    # Files may be named out of sequence. Check duplicates across files too.
     rows.sort(key=lambda r: r[0])
+    if errors is not None and any(a[0] == b[0] for a, b in zip(rows, rows[1:])):
+        errors.append("duplicate macmon timestamp")
     return rows
 
 

@@ -9,6 +9,7 @@ Three kinds of finding come out of the checks:
             label "not valid: see flags".
   note      context for reading the numbers (decode speed changes, truncation, few solves, noisy idle, memory pressure).
 """
+import bisect
 from collections import Counter
 import glob
 import json
@@ -76,25 +77,46 @@ def tag_size_quant(tag, details=None):
 
 # ----------------------------------------------------------------- loading a block
 
-def load_power_log(path, scope="rails"):
+def _measurement_rows(path, errors, label):
+    try:
+        return E.read_jsonl(path, errors)
+    except (OSError, UnicodeError, RecursionError):
+        if errors is None:
+            raise
+        # A failed read must leave earlier reports intact, including on a rescore.
+        raise SystemExit(f"The saved {label} file is damaged or unreadable. No report was written.") from None
+
+
+def _meter_order(rows, errors):
+    """Check capture order before sorting can conceal a clock reset or two readings at one instant."""
+    if errors is not None:
+        for i in range(1, len(rows)):
+            if rows[i][0] <= rows[i - 1][0]:
+                errors.append("meter timestamps must strictly increase")
+
+
+def load_power_log(path, scope="rails", *, errors=None):
     """[(t, watts)] and [(t, hottest of CPU/GPU temperature)] from a macmon or mock power log."""
     rows, temps = [], []
     if not os.path.exists(path):
         return rows, temps
-    for s in E.read_jsonl(path):
+    for s in _measurement_rows(path, errors, "meter"):
         try:
+            if not isinstance(s, dict):
+                raise ValueError
             if "timestamp" in s:
                 t = E.macmon_ts(s)
                 rows.append((t, E.macmon_power(s, scope)))
-                tp = s.get("temp") or {}
+                tp = s["temp"] if isinstance(s.get("temp"), dict) else {}
                 vals = [v for v in (tp.get("cpu_temp_avg"), tp.get("gpu_temp_avg")) if isinstance(v, (int, float))]
                 if vals:
                     temps.append((t, max(vals)))
-            elif "w" in s:
-                rows.append((float(s["t"]), float(s["w"])))
-        except (KeyError, ValueError, TypeError):
-            continue
-    rows = [r for r in rows if math.isfinite(r[0]) and math.isfinite(r[1])]
+            else:
+                rows.append((float(E.reading(s["t"])), float(E.reading(s["w"]))))
+        except (KeyError, ValueError, TypeError, OverflowError, OSError):
+            if errors is not None:
+                errors.append("invalid power reading")
+    _meter_order(rows, errors)
     rows.sort()
     temps.sort()
     return rows, temps
@@ -104,25 +126,31 @@ def load_power_rows(path, scope="rails"):
     return load_power_log(path, scope)[0]
 
 
-def load_counter(path):
+def load_counter(path, *, errors=None):
     """(Counter, [(t, temp_c)]) from an NVML-format log."""
     rows, temps = [], []
     if os.path.exists(path):
-        for s in E.read_jsonl(path):
+        for s in _measurement_rows(path, errors, "meter"):
             try:
-                rows.append((float(s["t"]), s["e_mj"] / 1000.0))
+                rows.append((float(E.reading(s["t"])), E.reading(s["e_mj"]) / 1000.0))
                 if isinstance(s.get("temp_c"), (int, float)):
                     temps.append((float(s["t"]), float(s["temp_c"])))
-            except (KeyError, TypeError, ValueError):
-                continue
+            except (KeyError, TypeError, ValueError, OverflowError):
+                if errors is not None:
+                    errors.append("invalid counter reading")
+    _meter_order(rows, errors)
     return E.Counter(rows), sorted(temps)
 
 
-def block_metrics(bdir, slug_, datasets):
+def block_metrics(bdir, slug_, datasets, *, errors=None):
     mets = []
     for ds in datasets:
         p = os.path.join(bdir, f"{slug_}.{ds}.metrics.jsonl")
-        for m in (E.read_jsonl(p) if os.path.exists(p) else []):
+        rows = _measurement_rows(p, errors, "task metrics") if os.path.exists(p) else []
+        for m in rows:
+            if errors is not None and not isinstance(m, dict):
+                errors.append("invalid metric record")
+                continue
             m.setdefault("dataset", ds)
             mets.append(m)
     return mets
@@ -208,9 +236,30 @@ def block_answers(bdir, slug_, datasets):
     return out
 
 
+def finite_number(x):
+    try:
+        return type(x) in (float, int) and math.isfinite(x)
+    except OverflowError:
+        return False
+
+
+def valid_task_window(row):
+    """Never silently drop a task or round its start up to the end timestamp."""
+    t, seconds = row.get("ts"), row.get("wall_s")
+    return (finite_number(t) and t > 0 and finite_number(seconds) and seconds > 0
+            and float(t) - float(seconds) < float(t))
+
+
+def valid_idle(span):
+    return (isinstance(span, (list, tuple)) and len(span) == 2
+            and all(finite_number(t) for t in span) and span[0] < span[1])
+
+
 def block_idle(block, kind, power=None, counter=None):
     """Idle samples (power) or idle watts (counter) over the block's idle window."""
-    a, b = block.get("t_idle") or (float("nan"), float("nan"))
+    if not valid_idle(block.get("t_idle")):
+        return [] if kind == "power" else float("nan")
+    a, b = block["t_idle"]
     if kind == "power":
         return [w for t, w in power if a <= t <= b]
     return counter.mean_power(a, b)
@@ -219,13 +268,14 @@ def block_idle(block, kind, power=None, counter=None):
 def _load(b, kind, scope):
     """Read one block's energy log and metrics; returns a dict with everything the analysis needs."""
     pp = os.path.join(b["dir"], "power.jsonl")
-    d = {"block": b, "mets": block_metrics(b["dir"], b["slug"], b["datasets"])}
+    d = {"block": b, "metric_errors": [], "meter_errors": []}
+    d["mets"] = block_metrics(b["dir"], b["slug"], b["datasets"], errors=d["metric_errors"])
     if kind == "power":
-        d["power"], d["temps"] = load_power_log(pp, scope)
+        d["power"], d["temps"] = load_power_log(pp, scope, errors=d["meter_errors"])
         d["idle"] = block_idle(b, kind, power=d["power"])
         d["idle_w"] = st.median(d["idle"]) if d["idle"] else float("nan")
     else:
-        d["counter"], d["temps"] = load_counter(pp)
+        d["counter"], d["temps"] = load_counter(pp, errors=d["meter_errors"])
         d["idle_w"] = block_idle(b, kind, counter=d["counter"])
     return d
 
@@ -272,17 +322,74 @@ def _check_passes(loaded, session):
             issues.append("task identities differ from pass 1")
 
 
-def _problems(d, kind, interval_s=None):
+def serial_overlap(windows, d, source, interval_s, *, ordered=False):
+    """Return 'invalid', 'legacy' or None. Repeat runs additionally require the planned task order."""
+    spans = [(a, b) for _, a, b in windows]
+    legacy = source == "macmon" and "measurement_id" not in d["block"] and bool(interval_s)
+    if not ordered:
+        # Measurements can be loaded in dataset order. The historical timestamp
+        # exception only applies to adjacent tasks in their original order.
+        sorted_spans = sorted(spans)
+        legacy = legacy and spans == sorted_spans
+        spans = sorted_spans
+    sample_times = None
+    for (lo, hi), (next_lo, next_hi) in zip(spans, spans[1:]):
+        if not (lo < next_lo and hi < next_hi):
+            return "invalid"
+        if next_lo >= hi - 0.001:  # The serial runner rounds task durations to milliseconds.
+            continue
+        # Older Mac logs stamped the previous answer after writing it. Allow
+        # descriptive results only when there is no sample to assign twice.
+        if not legacy or hi - next_lo >= interval_s:
+            return "invalid"
+        if sample_times is None:
+            sample_times = [t for t, _ in d["power"]]
+        if bisect.bisect_left(sample_times, next_lo) != bisect.bisect_right(sample_times, hi):
+            return "invalid"
+    return "legacy" if sample_times is not None else None
+
+
+def _problems(d, kind, interval_s=None, *, source=None, warnings=None):
     """Reasons a block's energy is known to be wrong (empty list when usable).
     interval_s: the requested sampling interval (from session.json); it sets how many samples the task
     windows should hold, so a degraded sampler cannot lower its own bar."""
     b, mets, out = d["block"], d["mets"], []
-    if not b.get("t_idle"):
-        return ["the block has no idle window"]
-    task_s = sum(m["wall_s"] for m in mets if m.get("wall_s"))
+    if not valid_idle(b.get("t_idle")):
+        return ["the block has no usable idle window"]
+    if d.get("meter_errors"):
+        return [f"the energy log contains {len(d['meter_errors'])} invalid meter reading(s)"]
+    if d.get("metric_errors"):
+        return ["invalid task metric record"]
+    # The live runner also calls this gate before a completed pass exists.
+    ids = [m.get("task_id") for m in mets]
+    if (not all(isinstance(tid, str) and tid.strip() for tid in ids)
+            or len(set(ids)) != len(ids)):
+        return ["invalid or duplicate task identifier"]
+    if "n_tasks" in b and (type(b["n_tasks"]) is not int or b["n_tasks"] != len(mets)):
+        return ["metric rows do not match the planned task count"]
+    if not mets or not all(valid_task_window(m) for m in mets):
+        return ["invalid task window: each timestamp and duration must be finite and positive"]
+    ws = E.windows(mets)
+    first, last = min(a for _, a, _ in ws), max(z for _, _, z in ws)
+    idle_end = b["t_idle"][1]
+    begin, end = b.get("t_start", idle_end), b.get("t_end", last)
+    # Same millisecond tolerance as repeat analysis. Dataset order can differ from time order.
+    if not (finite_number(begin) and finite_number(end)
+            and idle_end <= begin <= first + 0.001 and last <= end):
+        return ["task windows fall outside the measurement period"]
+    overlap = serial_overlap(ws, d, source if kind == "power" else None, interval_s)
+    if overlap == "invalid":
+        if kind == "counter":
+            return ["overlapping task windows would count board energy more than once"]
+        return ["overlapping task windows prevent serial energy attribution"]
+    if overlap == "legacy" and warnings is not None:
+        warnings.append("legacy task windows overlap between power samples")
+    task_s = sum(m["wall_s"] for m in mets)
     if kind == "power":
         if not d["power"]:
             return ["the energy log has no readable samples"]
+        if any(z < d["power"][0][0] or a > d["power"][-1][0] for _, a, z in ws):
+            return ["insufficient coverage. A task window lies entirely outside the power log"]
         if max(w for _, w in d["power"]) <= 0:
             return ["the energy log reads zero power throughout"]
         if not d["idle"]:
@@ -306,14 +413,13 @@ def _problems(d, kind, interval_s=None):
             return ["the energy log has no readable samples"]
         if not math.isfinite(d["idle_w"]):
             out.append("the energy counter does not cover the idle window")
-        bad = sum(1 for _, a, z in E.windows(mets) if not math.isfinite(c.window(a, z)[0]))
+        bad = sum(1 for _, a, z in ws if not math.isfinite(c.window(a, z)[0]))
         if bad:
             out.append(f"the energy counter does not cover {bad} task windows")
         if not c.monotonic():
             out.append("the energy counter went backwards")
-        ws = E.windows(mets)
-        if ws and not bad:
-            span = c.window(min(a for _, a, _ in ws), max(z for _, _, z in ws))[0]
+        if not bad:
+            span = c.window(first, last)[0]
             if not span > 0:
                 out.append("the energy counter did not advance during the tasks")
     return out
@@ -334,8 +440,11 @@ def _stalls(d, kind, interval_s):
     if big > STALL_S:
         out.append(f"the energy log stops for {big:.1f} s during the tasks")
     step = interval_s if interval_s and interval_s > 0 else 0.2
-    idx, _ = E.assign(d["power"], d["mets"])
-    empty = sum(1 for tid, a, z in ws if z - a > 3 * step and not idx.get(tid))
+    # A task shorter than the requested interval can fall between two regular
+    # readings. At a full interval or longer, even one unsampled task can
+    # change the pick. Compare the recorded duration to avoid clock rounding.
+    idx, durations = E.assign(d["power"], d["mets"])
+    empty = sum(1 for tid, seconds in durations.items() if seconds >= step and not idx[tid])
     if empty:
         out.append(f"{empty} task windows hold no energy sample (counted as 0 J)")
     return out
@@ -498,7 +607,9 @@ def analyze(run_dir, reference=None, budgets=S.DEFAULT_BUDGETS_GB, rule=None, sc
     _check_passes(loaded, session)
     for d in loaded:
         if not d["problems"]:
-            d["problems"] = _problems(d, kind, interval_s)
+            d["timing_warnings"] = []
+            d["problems"] = _problems(d, kind, interval_s, source=session.get("sampler", {}).get("source"),
+                                      warnings=d["timing_warnings"])
     usable = [d for d in loaded if not d["problems"]]
 
     if not usable:
@@ -571,6 +682,7 @@ def analyze(run_dir, reference=None, budgets=S.DEFAULT_BUDGETS_GB, rule=None, sc
         if kind == "counter" and (b.get("size_vram") is None or not b.get("size_loaded")):
             warn.append("could not confirm that the model was fully on the GPU (Ollama did not report it)")
         for d in good:
+            warn += [f"pass {d['block']['pass']}: {x}" for x in d["timing_warnings"]]
             warn += [f"pass {d['block']['pass']}: {x}" for x in _stalls(d, kind, interval_s)]
 
         grade_warnings = []

@@ -104,6 +104,41 @@ class SmallLevel2(unittest.TestCase):
         self.write(self.idle, [self.samples[0], self.samples[0], dict(self.samples[0], cpu_power=float("nan"))])
         self.assertFalse(self.check()[0])
 
+    def test_bad_raw_task_cannot_leave_a_matching_energy(self):
+        for field in ("task_id", "ts", "wall_s"):
+            for value in (True, None, [], " ", 10**400):
+                with self.subTest(field=field, kind=type(value).__name__):
+                    self.write(self.metrics, [dict(self.rows[0], **{field: value}), self.rows[1]])
+                    self.assertFalse(self.check()[0])
+            self.write(self.metrics, [{k: v for k, v in self.rows[0].items() if k != field}, self.rows[1]])
+            self.assertFalse(self.check()[0])
+
+    def test_bad_json_in_an_otherwise_valid_raw_file(self):
+        for path in (self.idle, self.metrics, self.power):
+            raw = path.read_bytes()
+            for extra in (b'broken\n', b'\xff\n', b'[' * 200000):
+                with self.subTest(path=path.name):
+                    path.write_bytes(raw + extra)
+                    self.assertFalse(self.check()[0])
+            path.write_bytes(raw)
+        raw = self.metrics.read_text()
+        self.metrics.write_text(raw.replace('"wall_s": 1', '"wall_s": 2, "wall_s": 1'))
+        self.assertFalse(self.check()[0])
+
+    def test_raw_clock_reset_and_duplicates_do_not_survive_sorting(self):
+        self.write(self.power, self.samples[:0:-1])
+        self.assertFalse(self.check()[0])
+        self.write(self.power, [dict(self.samples[1], cpu_power=1), *self.samples[1:]])
+        self.assertFalse(self.check()[0])
+
+    def test_order_is_per_capture_file_and_split_times_must_be_unique(self):
+        other = self.root / "small.humaneval.power2.jsonl"
+        self.write(self.power, self.samples[2:])
+        self.write(other, self.samples[1:2])
+        self.assertTrue(self.check()[0])
+        self.write(other, [self.samples[1], dict(self.samples[2], cpu_power=1)])
+        self.assertFalse(self.check()[0])
+
     def test_reject_duplicate_reference_row_before_dict_overwrite(self):
         (self.root / "p1_per_task_energy.csv").write_text(
             "config,dataset,task_id,marginal_rail_j_count_rule,solved_serial\n" +

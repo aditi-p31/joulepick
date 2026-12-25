@@ -185,6 +185,15 @@ def cmd_doctor(a):
 
 
 def cmd_p1check(a):
+    if a.json:
+        from .published import published_results
+        try:
+            text = json.dumps(published_results(), indent=2, allow_nan=False)
+        except (OSError, ValueError, KeyError) as e:
+            print(f"joulepick: cannot confirm published results ({e})", file=sys.stderr)
+            return 1
+        print(text)
+        return 0
     from .p1check import main
     return main(a.logs)
 
@@ -199,6 +208,19 @@ def parser():
 
     # The command dispatcher uses the full parser in owntasks.py.
     sub.add_parser("own-tasks", help="measure models on your own tasks, or try a simulation with --mock")
+    from .windows import command as windows
+    w = sub.add_parser("windows", help="check gross energy for request or phase windows in a saved meter log",
+                       description="Estimate gross joules from local JSONL files. Concurrent requests have no individual estimates.",
+                       allow_abbrev=False)
+    w.add_argument("samples", help="meter JSONL in time order, including a reading at or before the first window")
+    w.add_argument("windows", help="JSONL with task_id, start_s, end_s or JoulePick ts, wall_s on the meter clock")
+    w.add_argument("--meter", required=True, action=RepeatOption, choices=["macmon", "power", "counter", "point"],
+                   help="macmon pipe, interval means (power: t, w), point samples (point: t, w), or cumulative millijoules (counter: t, e_mj)")
+    w.add_argument("--max-gap-ms", type=float, required=True, action=RepeatOption,
+                   help="withhold estimates spanning a longer interval")
+    w.add_argument("--min-whole-intervals", type=int, action=RepeatOption, metavar="N",
+                   help="require N complete meter intervals per window, leaving union_j unchanged (default 0)")
+    w.set_defaults(fn=windows)
     r = sub.add_parser("run", help="run the coding benchmark on this machine, including generated code")
     r.add_argument("models", nargs="*", help="Ollama tags, e.g. qwen2.5-coder:1.5b qwen2.5-coder:3b")
     r.add_argument("--suite", choices=["quick", "full"], default="quick",
@@ -280,7 +302,10 @@ def parser():
     d.set_defaults(fn=cmd_doctor)
 
     pc = sub.add_parser("p1-check", help="confirm joulepick reproduces the published results of the paper (P1, arXiv:2611.17605)")
-    pc.add_argument("--logs", help="the Zenodo package's results/ folder, to recompute energy from raw logs")
+    check = pc.add_mutually_exclusive_group()
+    check.add_argument("--logs", help="the Zenodo package's results/ folder, to recompute energy from raw logs")
+    check.add_argument("--json", action="store_true",
+                       help="verify the bundled data and print the 24 model summaries and five budget comparisons as JSON")
     pc.set_defaults(fn=cmd_p1check)
     return p
 

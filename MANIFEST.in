@@ -2,6 +2,10 @@ include docs/repeats.md
 include docs/repeats-reference.md
 include docs/own-tasks.md
 include docs/own-tasks-reference.md
+include docs/windows.md
+include examples/windows/*.jsonl
+include examples/published/README.md
+include examples/published/published_results.json
 include examples/repeat_demo.py
 include examples/paired_csv.py
 include examples/score.Dockerfile

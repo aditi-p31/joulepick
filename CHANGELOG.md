@@ -2,6 +2,16 @@
 
 Every version is on [PyPI](https://pypi.org/project/joulepick/#history).
 
+## Unreleased
+
+- [`joulepick windows`](docs/windows.md) estimates gross energy from interval averages, point samples and cumulative counters. It reports phase boundary uncertainty and withholds individual estimates for overlapping requests.
+- `windows --min-whole-intervals N` suppresses estimates for phases with too few complete intervals while keeping the gross total separate.
+- `joulepick p1-check --json` verifies and exports 24 model summaries, listed sizes and five budget comparisons in one [offline file](examples/published/README.md).
+- A task lasting at least one requested power sampling interval now triggers a warning if it gets no reading. Unusable durations exclude a measurement from comparison.
+- A damaged meter file now stops a rescore before it overwrites previous reports. Checked records reject duplicate fields. Missing macmon rails no longer count as zero. Explicit numeric zero remains valid.
+- Saved benchmark runs and raw paper checks reject repeated or reversed power timestamps. The raw check also rejects damaged task records.
+- Serial benchmark reports reject overlapping task windows beyond the rounding tolerance. [Older Mac logs](docs/repeats-reference.md) retain their narrow exception and warning. The paper's energy calculation is unchanged.
+
 ## 0.3.0
 
 - `own-tasks` checks the model ID on every OpenAI-compatible reply, including warm-up. A fallback or an incomplete measurement can no longer silently produce a budget winner.

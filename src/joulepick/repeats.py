@@ -1,5 +1,4 @@
 """Repeated measurements. Reading a completed report never imports EvalPlus or runs answers."""
-import bisect
 import csv
 from functools import lru_cache
 import hashlib
@@ -85,7 +84,7 @@ def _read(path, worker=False):
 
 
 def _number(x):
-    return type(x) in (float, int) and math.isfinite(x)
+    return A.finite_number(x)
 
 
 def _positive(x):
@@ -161,18 +160,9 @@ def _check_timing(d, source, interval, flags):
                 "invalid measurement start")
     message = "overlapping or unordered task windows"
     require(first >= idle_end - 0.001, message)
-    sample_times = None
-    for (_, lo, hi), (_, next_lo, next_hi) in zip(windows, windows[1:]):
-        require(lo < next_lo and hi < next_hi, message)
-        if next_lo >= hi - 0.001:  # wall_s was rounded to milliseconds
-            continue
-        # Some pre-fingerprint Mac logs stamped the previous answer after
-        # writing it. Retain descriptive results only if consecutive tasks
-        # share no measured sample. Never relax interpolated counter windows.
-        require(source == "macmon" and "measurement_id" not in b and hi - next_lo < interval, message)
-        if sample_times is None:
-            sample_times = [t for t, _ in d["power"]]
-        require(bisect.bisect_left(sample_times, next_lo) == bisect.bisect_right(sample_times, hi), message)
+    overlap = A.serial_overlap(windows, d, source, interval, ordered=True)
+    require(overlap != "invalid", message)
+    if overlap == "legacy":
         flags.append("legacy task windows overlap between power samples")
     last = windows[-1][2]
     stop = b.get("t_end", last)
@@ -280,7 +270,7 @@ def read_run(run_dir, worker=False):
                     tid, raw = sample["task_id"], sample["solution"]
                     require(isinstance(tid, str) and tid and isinstance(raw, str) and
                             (m["dataset"], m["task_id"]) == (ds, tid), "sample and metric keys differ")
-                    require(_positive(m["ts"]) and _positive(m["wall_s"]), "unusable task window")
+                    require(A.valid_task_window(m), "unusable task window")
                     try:
                         confirmed = chat_complete(m, tag)
                     except OllamaError as exc:
@@ -305,7 +295,9 @@ def read_run(run_dir, worker=False):
             d = _energy_input(read(where / "power.jsonl", lines=True), kind, source, b, metrics)
             begin, stop = _check_timing(d, source, interval, flags)
             windows.append((begin, stop, number, tag))
-            require(not A._problems(d, kind, interval), f"unusable energy log in pass {number}")
+            problems = A._problems(d, kind, interval, source=source)
+            if problems:
+                raise InvalidRun(f"unusable energy log in pass {number}: {problems[0]}")
             if (A._stalls(d, kind, interval) or b.get("other_models_loaded")
                     or any(m.get("retried") or (m.get("load_duration_ns") or 0) > A.RELOAD_S * 1e9
                            for m in metrics)):

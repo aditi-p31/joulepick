@@ -16,6 +16,7 @@ import os
 
 from . import energy as E
 from . import select as S
+from .analyze import valid_task_window
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 P1_ROWS = 24 * 542
@@ -83,8 +84,12 @@ def level2(logs, verbose=True, tol=1e-5):
     if not idle_files:
         raise SystemExit(f"no idle_baseline*.jsonl under {logs}; point --logs at the Zenodo package's results/ folder")
     expected = {(key, ds, tid) for key, tasks in per_task.items() for ds, tid in tasks}
-    samples = [E.macmon_power(s) for p in idle_files for s in E.read_jsonl(p)]
-    idle = E.idle_median(samples) if samples and all(map(math.isfinite, samples)) else None
+    errors = []
+    try:
+        samples = [E.macmon_power(s) for p in idle_files for s in E.checked_log(p, errors)]
+    except (KeyError, ValueError, TypeError, OverflowError):
+        samples = []
+    idle = E.idle_median(samples) if samples and not errors else None
     if idle is None or not math.isfinite(idle):
         if verbose:
             print("  FAIL raw logs have no usable pooled idle baseline")
@@ -95,22 +100,29 @@ def level2(logs, verbose=True, tol=1e-5):
     worst = 0.0
     for mp in metrics:
         run = os.path.basename(mp)[: -len(".metrics.jsonl")]
+        if "." not in run:
+            continue
         key, ds = key_of(run), run.rsplit(".", 1)[1]
         if key not in per_task:
             continue
-        rows = E.read_jsonl(mp)
-        # Assignment folds repeated task IDs into one value, so check the
-        # original telemetry as well as the final energy map.
+        errors = []
+        rows = E.checked_log(mp, errors)
+        # Assignment folds repeated IDs into one value. An unusable row
+        # can affect sample assignment for other tasks in this file too.
         ids = set()
         for row in rows:
-            tid = row["task_id"]
-            if tid in ids or not all(math.isfinite(row[k]) and row[k] > 0 for k in ("ts", "wall_s")):
-                invalid.add((key, ds, tid))
+            tid = row.get("task_id") if isinstance(row, dict) else None
+            if not isinstance(tid, str) or not tid.strip() or tid in ids or not valid_task_window(row):
+                errors.append("invalid task record")
+                break
             ids.add(tid)
+        if errors:
+            invalid.update((key, ds, tid) for dataset, tid in per_task[key] if dataset == ds)
+            continue
         pp = sorted(p for p in power_all if os.path.basename(p).startswith(run + ".power"))
-        power = E.load_macmon(pp)
+        power = E.load_macmon(pp, errors=errors)
         # max(0, NaN) would turn a bad power sample into a plausible 0 J.
-        if not power or not all(math.isfinite(t) and math.isfinite(w) for t, w in power):
+        if errors or not power or not all(math.isfinite(t) and math.isfinite(w) for t, w in power):
             invalid.update((key, ds, tid) for tid in ids)
             continue
         got = E.per_task_count(power, rows, idle, 1.0)

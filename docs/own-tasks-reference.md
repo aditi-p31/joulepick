@@ -102,6 +102,8 @@ What the report does:
 - When no task was without a reading but more than half of the tasks had only one, a note says that joules per task and the 95% interval are rough. The table is not marked then, because the sum over the tasks is sound.
 - `--budget-gb` names no file when more than half of the tasks of a model that fits had no reading.
 
+When a task lasts at least one requested sampling interval and has no power reading, JoulePick flags the file. If the file fits the budget, JoulePick withholds the decision even when only one task lacks a reading.
+
 With NVML the meter is an energy counter. The joules of a task without a reading are then interpolated between two readings. The same columns, note and rule apply. This was tested with made-up readings only.
 
 What you can do:

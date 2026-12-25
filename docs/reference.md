@@ -14,6 +14,8 @@ It runs Ollama models on a Mac with Apple Silicon or on Linux with an NVIDIA GPU
 
 The method comes from the paper "Choosing Quantized Code LLMs by File Size and Energy per Solved Task" (Patodiya, [arXiv:2611.17605](https://arxiv.org/abs/2611.17605)), which joulepick's messages call P1.
 
+For gross energy across short phases or concurrent requests, [audit a saved meter log](windows.md) separately. The audit does not change benchmark reports, idle baselines or picks.
+
 **Installed the package? Start with these commands.** They need no model, no Ollama and no source checkout, unlike the example on recorded data [below](#compare-two-files-from-a-saved-csv), which needs the source checkout:
 
 ```bash
@@ -315,6 +317,10 @@ Notes:
 5. **Correctness.** By default, after all files have run, each first-pass answer is cleaned with EvalPlus's sanitizer and run against the base and plus tests, one task at a time. A task counts as solved only if both test sets pass.
 6. **Choice.** Picks, tests and the frontier follow the paper's rules.
 
+Every task needs a finite positive end time and duration. Missing or duplicate timing fields, intervals that collapse to zero, tasks outside the measurement period and tasks entirely outside the meter log invalidate that pass. A damaged first pass excludes the file. If a later pass fails, the report uses only valid passes and marks affected picks as unreliable. Check the flags before comparing files, even when aggregate sample coverage is high.
+
+A task lasting at least one requested sampling interval should have a power reading. If it has none, JoulePick flags the file. Even 96% overall coverage can hide this gap. The report still counts 0 J for that task and may name a file for diagnosis. Check the label before using a pick. Shorter tasks can fall between regular readings, so use longer tasks when possible. Cumulative counters use separate coverage checks.
+
 joulepick checks its own measurements. Before measuring, it reads the energy source for a few seconds and stops if the samples are missing, read zero, or come in a format it cannot read. A file whose energy log is empty, reads zero, or does not cover its tasks is left out of the picks and the report says why; so is a file named in the command that has not finished yet. On NVIDIA, a model that does not fully fit in GPU memory stops the run right after it loads, because the board counter cannot see the part that runs on the CPU. A pick or runner-up with a problem that may bias its numbers (a model reload inside a task, a retried request, a gap in the power log, an answer that could not be scored) gets the label "not valid: see flags". So does a budget where a file that fits was left out, since that file might have been the pick.
 
 Before any measurement, joulepick scores the reference solutions of the selected tasks. If the scorer fails them, it stops. This catches a silent problem on macOS: EvalPlus 0.3.1 asks for a memory limit that macOS refuses, and then every task is scored as failed with no error. joulepick sets `EVALPLUS_MAX_MEMORY_BYTES=-1` on macOS to avoid it.
@@ -349,6 +355,14 @@ This recomputes the paper's picks, runners-up, test results and headline energy 
 ```bash
 joulepick p1-check --logs path/to/results
 ```
+
+Keep the original sample order within each power log. The raw check rejects duplicate timestamps,
+even across split logs for one run, and refuses malformed task records. File names need not sort by time.
+
+Use `joulepick p1-check --json` to check the published files and print their summaries, sizes and
+five budget comparisons in one [offline JSON file](../examples/published/README.md).
+This mode uses only the bundled inputs. It cannot be combined with `--logs`.
+The published budget limits are decimal GB of listed file size. Measure memory use separately.
 
 ## Output files
 
