@@ -1,6 +1,6 @@
 # How much energy fell inside a phase or request?
 
-Use `joulepick windows` to match a saved meter log to request times. It runs offline, requires no model or power meter, and writes one JSON report to standard output. Only the selected meter channels are in scope. The readings include idle draw and unrelated activity on those channels.
+Use `joulepick windows` (JoulePick 0.4.0 or later) to match a saved meter log to request times. It runs offline, requires no model or power meter, and writes one JSON report to standard output. Only the selected meter channels are in scope. The readings include idle draw and unrelated activity on those channels.
 
 For energy per solved task and model selection, use [own-tasks](own-tasks.md). This audit leaves that report and the paper's calculations unchanged.
 
@@ -12,7 +12,7 @@ In a trusted source checkout, from the repository root, run this with Python 3.9
 PYTHONPATH=src python3 -BS -m joulepick windows examples/windows/power.jsonl examples/windows/phases.jsonl --meter power --max-gap-ms 110
 ```
 
-The synthetic trace should give 36 J in total and an estimate for each of the two phases. If your installed command lacks `windows`, this also lets you test the checked-out version without replacing your existing installation.
+The synthetic trace should give 36 J in total and an estimate for each of the two phases. With JoulePick 0.4.0 or later installed, you can run the same example from the repository root with `joulepick windows examples/windows/power.jsonl examples/windows/phases.jsonl --meter power --max-gap-ms 110`.
 
 ## Try two synthetic traces
 

@@ -2,7 +2,7 @@
 
 Every version is on [PyPI](https://pypi.org/project/joulepick/#history).
 
-## Unreleased
+## 0.4.0
 
 - [`joulepick windows`](docs/windows.md) estimates gross energy from interval averages, point samples and cumulative counters. It reports phase boundary uncertainty and withholds individual estimates for overlapping requests.
 - `windows --min-whole-intervals N` suppresses estimates for phases with too few complete intervals while keeping the gross total separate.

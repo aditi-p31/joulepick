@@ -140,7 +140,7 @@ Exit 0 means the selected pair was checked. Read `export/results/report.md` priv
 
 ## Try the repeat comparison offline
 
-Version 0.1.0 supports `joulepick p1-check`. The repeat commands require version 0.1.1 or newer. To check a saved run without installing dependencies, run the following from the trusted checkout in a POSIX shell. The first line should print `joulepick 0.3.0`.
+Version 0.1.0 supports `joulepick p1-check`. The repeat commands require version 0.1.1 or newer. To check a saved run without installing dependencies, run the following from the trusted checkout in a POSIX shell. The first line should print `joulepick 0.4.0`.
 
 ```sh
 PYTHONPATH=src python3 -BS -m joulepick --version
@@ -427,7 +427,7 @@ To cite the software itself, for example the tool you measured with:
 }
 ```
 
-This DOI covers all versions and resolves to the newest one. For 0.3.0, cite the [versioned source](https://github.com/aditi-p31/joulepick/tree/v0.3.0). Version 0.1.1 is [10.5281/zenodo.25516402](https://doi.org/10.5281/zenodo.25516402) and version 0.1.0 is [10.5281/zenodo.24956806](https://doi.org/10.5281/zenodo.24956806).
+This DOI covers all versions and resolves to the newest one. For 0.4.0, cite the [versioned source](https://github.com/aditi-p31/joulepick/tree/v0.4.0). Version 0.1.1 is [10.5281/zenodo.25516402](https://doi.org/10.5281/zenodo.25516402) and version 0.1.0 is [10.5281/zenodo.24956806](https://doi.org/10.5281/zenodo.24956806).
 
 The paper's data: [Zenodo package](https://doi.org/10.5281/zenodo.24016482) (power logs and analysis script) and the [Hugging Face dataset](https://huggingface.co/datasets/aditiPatodiya/code-llm-gguf-energy-per-solve) (per-task results). `CITATION.cff` has the same information for GitHub's "Cite this repository" button.
 
